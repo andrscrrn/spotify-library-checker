@@ -2,7 +2,6 @@
 
 import { promises as fs } from "fs";
 import path from "path";
-import { parseFile } from "music-metadata";
 import { getConfig, configExists } from "./config.js";
 import {
   compareSongs,
@@ -14,6 +13,7 @@ import {
   isArtist,
   isPlayable,
 } from "./matching.js";
+import { getName, getSongs } from "./songs.js";
 import { createSpotifyClient } from "./spotify.js";
 
 // Get music directory from command line arguments
@@ -56,18 +56,6 @@ if (!config) {
 
 const spotify = createSpotifyClient(config);
 
-// Files that often come with an album. Any other one counts as a song, because the
-// folder must not be deleted if Spotify does not have it.
-const NOT_SONGS =
-  /\.(?:jpe?g|png|gif|bmp|webp|pdf|txt|lrc|nfo|log|cue|m3u8?|pls|sfv|md5|ini|db)$/i;
-
-// Get the name of a folder as the user sees it. macOS can store "é" as two
-// characters, "e" plus its accent, and always stores "/" as ":".
-function getName(folderName) {
-  const name = folderName.normalize("NFC");
-  return process.platform === "darwin" ? name.replaceAll(":", "/") : name;
-}
-
 // The reports use tabs and line breaks as separators. With one in a path, the
 // delete command would read the path of another folder.
 function canReport(folder) {
@@ -77,42 +65,6 @@ function canReport(folder) {
     `Skipping ${JSON.stringify(folder)}: tabs and line breaks are not supported`
   );
   return false;
-}
-
-// Read the artist and the seconds of a song from its file. Returns nothing if it is
-// damaged or it is not a song, so that nothing on Spotify is like it.
-async function readSong(file) {
-  try {
-    const { common, format } = await parseFile(file, { skipCovers: true });
-    // A video has the title of its song, and almost the same length
-    if (format.hasVideo) return {};
-
-    return {
-      artist: common.artists?.join("/") ?? common.artist,
-      seconds: format.duration,
-    };
-  } catch {
-    return {};
-  }
-}
-
-// Get the songs in a folder and in the folders inside
-async function getSongs(folder) {
-  const items = await fs.readdir(folder, {
-    recursive: true,
-    withFileTypes: true,
-  });
-
-  const songs = [];
-  for (const item of items) {
-    const name = getName(item.name);
-    if (item.isDirectory() || name.startsWith(".") || NOT_SONGS.test(name)) {
-      continue;
-    }
-    const file = path.join(item.parentPath, item.name);
-    songs.push({ name, ...(await readSong(file)) });
-  }
-  return songs;
 }
 
 // Look for songs one by one, in any album. The missing ones have `other` if there is a
@@ -126,7 +78,7 @@ async function findSongsOnSpotify(artistName, songs) {
     const tracks = query ? await spotify.searchTracks(query, 10) : [];
     const match = findSong(artistName, song, tracks);
     if (match?.similarity > 0) {
-      matches.push(match);
+      matches.push({ ...match, song });
     } else {
       missing.push({ ...song, other: match?.track ?? song.other });
     }
@@ -173,7 +125,7 @@ async function checkArtistOnSpotify(artistName, folder) {
     const { matches, missing } = await findSongsOnSpotify(artistName, songs);
     if (missing.length > 0) {
       console.log(`  ✗ ${describeMissing(missing, songs)}`);
-      return { exists: false };
+      return { exists: false, foundSongs: matches };
     }
 
     return {
@@ -181,6 +133,7 @@ async function checkArtistOnSpotify(artistName, folder) {
       url: match.artist.external_urls.spotify,
       name: match.artist.name,
       similarity: getSimilarity([match, ...matches]),
+      foundSongs: matches,
     };
   } catch (error) {
     console.error(
@@ -200,10 +153,11 @@ async function findAlbumOnSpotify(artistName, albumName, songs) {
   let best = null;
   for (const match of findAlbums(artistName, albumName, albums)) {
     const tracks = await spotify.getAlbumTracks(match.album.id);
-    const { missing, similarity } = compareSongs(songs, tracks);
+    const { found, missing, similarity } = compareSongs(songs, tracks);
     if (!best || missing.length < best.missing.length) {
       best = {
         ...match,
+        found,
         missing,
         similarity: Math.min(match.similarity, similarity),
       };
@@ -215,7 +169,8 @@ async function findAlbumOnSpotify(artistName, albumName, songs) {
 }
 
 // Check if Spotify has all the songs in an album folder: in that album, and the ones
-// that it lacks in any other. Returns the matches only if there are no songs missing.
+// that it lacks in any other. Returns the songs that it has, and the matches only if
+// there are none missing.
 async function checkAlbumOnSpotify(artistName, albumName, folder) {
   try {
     const songs = await getSongs(folder);
@@ -224,6 +179,7 @@ async function checkAlbumOnSpotify(artistName, albumName, folder) {
       artistName,
       album?.missing ?? songs
     );
+    const foundSongs = [...(album?.found ?? []), ...matches];
     // Without any of the songs it can be another album with the same name
     if (album && (album.missing.length < songs.length || songs.length === 0)) {
       matches.unshift(album);
@@ -231,13 +187,13 @@ async function checkAlbumOnSpotify(artistName, albumName, folder) {
 
     if (matches.length > 0 && missing.length === 0) {
       console.log(`  ✓ ${albumName}`);
-      return { matches };
+      return { matches, foundSongs };
     }
 
     const hasSome = matches.length > 0 || missing.some(({ other }) => other);
     const details = hasSome ? ` (${describeMissing(missing, songs)})` : "";
     console.log(`  ✗ ${albumName}${details}`);
-    return {};
+    return { foundSongs };
   } catch (error) {
     console.error(
       `Error checking album ${albumName} by ${artistName}:`,
@@ -273,8 +229,16 @@ function describeMatches(matches) {
   };
 }
 
+// Line of a report, for a folder or a song and what Spotify has for it
+function formatMatch(file, { name, url, similarity }) {
+  // A name with a line break would add a line with another path
+  const label = name.replace(/\s+/g, " ");
+  return `${file}\t${label}\t${url}\t${(similarity * 100).toFixed(1)}%\n`;
+}
+
 // Check an artist folder and the albums inside. Returns what goes in the reports:
-// the artist folder if Spotify has all the albums or none, or else each album.
+// the artist folder if Spotify has all the albums or none, or else each album. Each
+// one goes with the songs that Spotify has.
 async function checkArtistFolder(artistName, artistPath) {
   let items;
   try {
@@ -301,9 +265,10 @@ async function checkArtistFolder(artistName, artistPath) {
   }
 
   const found = albums.filter(({ matches }) => matches);
+  const foundSongs = albums.flatMap(({ foundSongs = [] }) => foundSongs);
   const hasErrors = albums.some(({ error }) => error);
   if (found.length === 0 && !hasErrors) {
-    return [{ folder: artistPath, exists: false }];
+    return [{ folder: artistPath, exists: false, foundSongs }];
   }
 
   // Songs outside the albums are not checked, so they must not be deleted
@@ -312,12 +277,13 @@ async function checkArtistFolder(artistName, artistPath) {
   );
   if (found.length === albums.length && !hasOtherFiles && isArtist(artistName)) {
     const matches = found.flatMap(({ matches }) => matches);
-    return [{ folder: artistPath, ...describeMatches(matches) }];
+    return [{ folder: artistPath, ...describeMatches(matches), foundSongs }];
   }
 
-  return albums.map(({ folder, error, matches }) => ({
+  return albums.map(({ folder, error, matches, foundSongs }) => ({
     folder,
     error,
+    foundSongs,
     ...(matches ? describeMatches(matches) : { exists: false }),
   }));
 }
@@ -336,6 +302,7 @@ async function main() {
     // Create log files streams
     const matchesFile = await fs.open("spotify_matches.txt", "w");
     const noMatchesFile = await fs.open("no_matches.txt", "w");
+    const songMatchesFile = await fs.open("song_matches.txt", "w");
 
     // Process each artist directory, one at a time because Spotify soon limits the
     // requests if there are several at once
@@ -348,18 +315,17 @@ async function main() {
       console.log(`Checking artist: ${artistName}`);
       const results = await checkArtistFolder(artistName, artistPath);
 
-      for (const { folder, error, exists, url, name, similarity } of results) {
-        // A failed search says nothing about the folder, so it goes in neither file
+      for (const { folder, error, foundSongs = [], ...match } of results) {
+        // A failed search says nothing about the folder, so it goes in no file
         if (error) continue;
 
-        if (exists) {
-          // A name with a line break would add a line with another path
-          const label = name.replace(/\s+/g, " ");
-          await matchesFile.write(
-            `${folder}\t${label}\t${url}\t${(similarity * 100).toFixed(1)}%\n`
-          );
-        } else {
-          await noMatchesFile.write(`${folder}\n`);
+        if (match.exists) await matchesFile.write(formatMatch(folder, match));
+        else await noMatchesFile.write(`${folder}\n`);
+
+        for (const { song, ...songMatch } of foundSongs) {
+          if (!canReport(song.file)) continue;
+          const line = formatMatch(song.file, describeMatches([songMatch]));
+          await songMatchesFile.write(line);
         }
       }
 
@@ -370,11 +336,12 @@ async function main() {
     // Close file streams
     await matchesFile.close();
     await noMatchesFile.close();
+    await songMatchesFile.close();
 
     const unchecked = artistDirs.length - checked;
     if (unchecked > 0) {
       console.error(
-        `Incomplete: ${unchecked} of ${artistDirs.length} artists could not be checked completely. The folders left out are in neither file.`
+        `Incomplete: ${unchecked} of ${artistDirs.length} artists could not be checked completely. The folders left out are in no file.`
       );
       process.exitCode = 1;
     } else {

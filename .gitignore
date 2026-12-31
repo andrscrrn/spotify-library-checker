@@ -7,5 +7,7 @@ node_modules/
 # Logs
 *.log
 spotify_matches.txt
+song_matches.txt
 no_matches.txt
+review.txt
 errors.txt 

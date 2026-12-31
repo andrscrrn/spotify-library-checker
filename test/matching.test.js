@@ -432,10 +432,18 @@ test("says which songs are not in the album", () => {
   );
   const tracks = songs("X - One", "X - Two", "X - Three");
   assert.deepEqual(compareSongs([two, three, four], tracks), {
+    found: [
+      { song: two, track: tracks[1], similarity: 0.99 },
+      { song: three, track: tracks[2], similarity: 1 },
+    ],
     missing: [{ ...four, other: undefined }],
     similarity: 0.99,
   });
-  assert.deepEqual(compareSongs([], tracks), { missing: [], similarity: 1 });
+  assert.deepEqual(compareSongs([], tracks), {
+    found: [],
+    missing: [],
+    similarity: 1,
+  });
 
   // The first one with the same title, if none is the same song
   const long = { ...two, seconds: 300 };
@@ -443,6 +451,29 @@ test("says which songs are not in the album", () => {
   const { missing } = compareSongs([long], [...tracks.slice(0, 1), first, second]);
   assert.deepEqual(missing, [{ ...long, other: first }]);
   assert.equal(missing[0].other, first);
+});
+
+test("of several songs with the same title takes the closest in length", () => {
+  const tracks = songs("Muse - Two", "Muse - Two", "Muse - Two", "Muse - Two");
+  const [far, close, exact, same] = tracks;
+  far.duration_ms = 203_000;
+  close.duration_ms = 201_000;
+  exact.duration_ms = 200_000;
+  same.duration_ms = 200_000;
+
+  const song = { name: "Two.mp3", seconds: 200 };
+  const findBest = (...tracks) => {
+    const [{ track }] = compareSongs([song], tracks).found;
+    assert.equal(findSong("Muse", song, tracks).track, track);
+    return track;
+  };
+  assert.equal(findBest(far, close), close);
+  assert.equal(findBest(close, far), close);
+  assert.equal(findBest(far, exact, close, same), exact);
+
+  // But first the most similar title
+  close.name = "Two (Remastered)";
+  assert.equal(findBest(close, far), far);
 });
 
 test("gets the words to search for a song", () => {

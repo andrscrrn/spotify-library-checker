@@ -18,7 +18,8 @@ A Node.js utility to help you clean up your local music library by checking whic
 - Finds names that Spotify writes with other accents, symbols or spaces, and other editions of the same album or song, and gives them a similarity of 99%
 - Finds albums that several artists made together, and artists, albums and songs with a misspelled name
 - Generates reports of matches and non-matches
-- Includes a safe deletion utility, which asks before it moves each folder to the trash
+- Opens a page to listen to each of your songs next to the one on Spotify, to add it to your library there, to decide which albums and songs can be deleted, and to move them to the trash at the end
+- Includes a safe deletion utility, which asks before it moves anything to the trash
 
 ## Prerequisites
 
@@ -38,6 +39,7 @@ Or run it directly using npx:
 ```bash
 npx -p spotify-library-checker spotify-library-checker-configure
 npx spotify-library-checker "/path/to/your/music"
+npx -p spotify-library-checker spotify-library-checker-review
 npx -p spotify-library-checker spotify-library-checker-delete
 ```
 
@@ -57,7 +59,7 @@ Before using the tool, you need to configure your Spotify API credentials:
 1. Get your Spotify API credentials:
 
    1. Go to [Spotify Developer Dashboard](https://developer.spotify.com/dashboard)
-   2. Create a new application. It asks for a redirect URI, which this tool does not use, so `http://127.0.0.1:8000/callback` is fine
+   2. Create a new application, with `http://127.0.0.1:8731/callback` as its redirect URI. The tool only uses it to [add songs to your library](#add-songs-to-your-library)
    3. Copy the Client ID and Client Secret from the settings of the application
 
 2. Run the configuration command:
@@ -96,9 +98,10 @@ This will:
 1. Scan the artist folders in the specified directory and the album folders inside them
 2. Look for each album on Spotify and compare its songs with yours
 3. Look for the other songs one by one: the ones that the album does not have, the ones of an album that Spotify does not have, and the ones in an artist folder without album folders
-4. Generate two files in the folder where you run the command, in place of the ones of the last run:
+4. Generate three files in the folder where you run the command, in place of the ones of the last run:
    - `spotify_matches.txt`: Lists folders with matches on Spotify
    - `no_matches.txt`: Lists folders with no matches on Spotify
+   - `song_matches.txt`: Lists each song that Spotify has, also the ones in folders with no matches
 
 It makes one request at a time, because Spotify limits them, so a few hundred songs can take several minutes.
 
@@ -121,35 +124,83 @@ A song on Spotify is the same as yours if all of these are true:
 
 Images, texts and playlists are ignored. Any other file that is not a song, such as a video, counts as missing. If the similarity is below 99%, some name is not quite the same, or some song is more than 3 seconds longer or shorter, so check it before you delete the folder.
 
-If something cannot be checked, for example because Spotify limits the requests, it is left out of both files and the command tells you how many artists are incomplete.
+If something cannot be checked, for example because Spotify limits the requests, it is left out of the files and the command tells you how many artists are incomplete.
 
 Spotify does not always give the same results for the same search, so a few folders can change from one day to another. If a folder is not a match, Spotify can still have it.
 
-### 2. Delete Matched Folders (Optional)
+### 2. Listen and Decide (Optional)
 
-If you want to delete the folders that have matches on Spotify, run this in the same folder where you ran the check:
+The check compares the titles, the artists and the lengths, but not the sound. Spotify can have another recording with the same title and almost the same length, such as one that the band made again, and you can only know it if you listen to both. To do it, run this in the same folder where you ran the check:
+
+```bash
+spotify-library-checker-review
+```
+
+It opens a page in your browser with every album that has songs on Spotify, and each of those songs next to the one that was found there:
+
+- Play one of the two, and then the other. It goes on from the same moment, so that you can compare them
+- Choose "Keep" or "Can be deleted" for each album. If Spotify does not have all of its songs, you choose for each song instead, and the ones that it does not have always stay
+- Choose the same one again to undo it
+- Use "Next album to decide" to go through all of them. You can stop at any time and go on another day
+- When you finish, or at any time before, use "See what goes to the trash"
+
+To hear the whole songs, log in to Spotify in the same browser. Otherwise it only plays a part of each one, which may not be the same part.
+
+The page saves what you decide in a file named `review.txt`, next to the ones of the check. Another check does not change it.
+
+Only your computer can open the page, and only while the command is running. Press Ctrl+C in the terminal when you finish.
+
+#### Move What You Marked to the Trash
+
+"See what goes to the trash" opens the last screen of the page, with every album and every song that you marked as "Can be deleted". Nothing has moved yet: you can listen to them again, or change your mind about any of them.
+
+To move them, click on the button at the top, which says how many they are, and confirm it. What you kept and what you have not decided about stays where it is. If the folder of an artist has nothing else left, it goes to the trash too.
+
+If one cannot be moved, it stays where it is and the page says why. You can also do this last step in the terminal, with [the next command](#3-delete-matches-optional).
+
+#### Add Songs to Your Library
+
+Click on "Add to library" next to a song to add it to your library on Spotify, in Liked Songs. Click on it again to take it out.
+
+The first time, it takes you to Spotify to give permission, and then it comes back and adds the song. After that, the page also shows which songs you already have there. The permission lasts six months, and you can take it back in the [apps with access to your account](https://www.spotify.com/account/apps/). It is saved in `~/.spotify-library-checker/session.json`.
+
+If Spotify only answers `redirect_uri: Not matching configuration`, open your application in the [Spotify Developer Dashboard](https://developer.spotify.com/dashboard) and add `http://127.0.0.1:8731/callback` to its redirect URIs. The port does not matter, so `http://127.0.0.1:8000/callback` works too.
+
+### 3. Delete Matches (Optional)
+
+If you already moved everything from the page, you do not need this. To delete the matches in the terminal, with or without a review, run this in the same folder where you ran the check:
 
 ```bash
 spotify-library-checker-delete
 ```
 
-This script will:
+After a review, it only moves to the trash the albums and the songs that you marked as "Can be deleted". It shows them and asks once:
 
-- Read the `spotify_matches.txt` file
-- Ask for confirmation before moving each folder to the trash
-- Show the match quality (similarity percentage) for each one
+```
+In your review you marked these to delete:
+
+  /path/to/your/music/directory/Muse (2 albums)
+  /path/to/your/music/directory/Radiohead/OK Computer
+  /path/to/your/music/directory/Radiohead/Kid A/06 Optimistic.mp3
+
+You have not decided yet: 3 albums and 12 songs
+
+Move 2 folders and 1 song to the trash? [y/N]
+```
+
+Without a review, it asks about each folder in `spotify_matches.txt`, and shows its match quality (similarity percentage):
 
 ```
 Move "OK Computer" to the trash (Spotify match: Radiohead - OK Computer, Similarity: 100.0%)? [y/N]
 ```
 
-Answer `y` to move the folder, or press Enter to keep it.
+Answer `y` to move the folders, or press Enter to keep them. If you did a review and you want to be asked about each folder instead, delete `review.txt`.
 
-You can recover a folder until you empty the trash, which is also when you get its space back. If a folder cannot be moved, for example because its drive has no trash, it stays where it is and the command says why.
+You can recover a folder or a song until you empty the trash, which is also when you get its space back. If one cannot be moved, for example because its drive has no trash, it stays where it is and the command says why.
 
 It uses the trash of your system: macOS 15 or later, the local drives of Windows, or Linux with the `gio` command. It has only been tested on macOS so far, so on Windows and Linux try it first with a folder that you do not need.
 
-The app that you play your music with can still show the songs of those folders, because it keeps its own list.
+The app that you play your music with can still show those songs, because it keeps its own list.
 
 ## Output Format
 
@@ -169,24 +220,45 @@ The name is the artist and the album, such as `Radiohead - Kid A`, followed by t
 /path/to/folder
 ```
 
+### song_matches.txt
+
+Each line is a song that Spotify has, with the same columns. The songs of every folder are here, also the ones of the folders in `no_matches.txt`:
+
+```
+/path/to/song    Spotify Name    Spotify URL    Similarity%
+```
+
+### review.txt
+
+Each line is an album folder or a song, and what you decided about it, `delete` or `keep`, separated by a tab:
+
+```
+/path/to/folder    delete
+/path/to/song    keep
+```
+
 ## Safety Features
 
 - Similarity threshold of 80% to prevent false matches
 - A folder is only listed as a match if Spotify has all its songs, with almost the same length. Other versions of a song, such as a live one or a remix, count as different songs
 - An artist folder is only listed as a match if Spotify has all its albums and there are no other files next to them
 - Common folders that are not an artist, such as "Various Artists", "Unknown Artist" or "Music", are never listed as matches. The albums inside "Various Artists" are checked one by one
-- Confirmation prompt before moving each folder to the trash, from where you can recover it
+- Confirmation before moving anything to the trash, from where you can recover it
+- After a review, only the albums and the songs that you marked are moved, and only if they are still listed as a match
+- After a review, the folder of an album is only moved if the check found all the songs that it has now. Otherwise only the songs that you marked are moved
+- The page only moves what its last screen showed you. If you changed your mind about any of it in the meantime, in another tab for example, it moves nothing and asks you to look again
+- It only changes your library on Spotify when you click on the button of a song
 - Full paths in log files for transparency
 - Error handling and logging
 - Directory existence validation
 - Directory path validation
-- Secure credential storage in user's home directory
+- Secure storage of your credentials and of your permission in user's home directory
 
 ## Contributing
 
 Feel free to submit issues and pull requests.
 
-Run the tests with `npm test`, after `npm install`. They use local stand-ins for Spotify and for the trash, and temporary folders, so they need no credentials and never touch your music library. To check the real Spotify API with your saved credentials, run `npm run test:live`.
+Run the tests with `npm test`, after `npm install`. They use local stand-ins for Spotify, the trash and the browser, and temporary folders, so they need no credentials and never touch your music library. They do not cover how the page of the review looks or plays the songs, so try it in a browser if you change it. To check the real Spotify API with your saved credentials, run `npm run test:live`.
 
 ## License
 

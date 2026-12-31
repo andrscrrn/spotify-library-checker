@@ -37,6 +37,7 @@ async function check(t, folders, answers, files = []) {
     albums: spotify.albums,
     matches: sandbox.readReport("spotify_matches.txt"),
     noMatches: sandbox.readReport("no_matches.txt"),
+    songMatches: sandbox.readReport("song_matches.txt"),
     noMatchLine: (folder) => `${path.join(sandbox.music, folder)}\n`,
   };
 }
@@ -220,6 +221,85 @@ test("does not report an album if Spotify lacks some of its songs", async (t) =>
     /  ✗ Kid A \(2 of 3 songs missing on Spotify: 11 My Demo\.m4a, Idioteque \(Live\)\.mp3\)\n/
   );
   assert.equal(run.code, 0);
+});
+
+test("reports each song that Spotify has, also of the folders that it lacks", async (t) => {
+  const run = await check(
+    t,
+    [],
+    {
+      "Hello Adele": [foundTracks("Adele - Hello")],
+      "Absolution Muse": [foundAlbums("Muse - Absolution")],
+      "Muse - Absolution": [foundSongs("Muse - Hysteria")],
+      "Bliss Muse": [foundTracks("Muse - Bli\nss")],
+      "Kid A Radiohead": [foundAlbums("Radiohead - Kid A")],
+      "Radiohead - Kid A": [foundSongs("Radiohead - Optimistic")],
+      "Idiotecque Radiohead": [foundTracks("Radiohead - Idioteque")],
+    },
+    [
+      "Adele/Hello.mp3",
+      "Adele/My Demo.mp3",
+      "Muse/Absolution/Hysteria.mp3",
+      "Muse/Unknown Album/Bliss.mp3",
+      "Muse/Unknown Album/My Demo.mp3",
+      "Radiohead/Kid A/CD 1/06 Optimistic.mp3",
+      "Radiohead/Kid A/CD 2/08 Idiotecque.mp3",
+      "Radiohead/Kid A/CD 2/09 My Demo.mp3",
+    ]
+  );
+  assert.equal(
+    run.matches,
+    run.matchLine("Muse/Absolution", "Muse - Absolution")
+  );
+  assert.equal(
+    run.noMatches,
+    ["Adele", "Muse/Unknown Album", "Radiohead"].map(run.noMatchLine).join("")
+  );
+  assert.equal(
+    run.songMatches,
+    run.songLine("Adele/Hello.mp3", "Adele - Hello") +
+      run.songLine("Muse/Absolution/Hysteria.mp3", "Muse - Hysteria") +
+      run.songLine(
+        "Muse/Unknown Album/Bliss.mp3",
+        "Muse - Bli ss",
+        "99.0%",
+        songUrl("Muse - Bli\nss")
+      ) +
+      run.songLine(
+        "Radiohead/Kid A/CD 1/06 Optimistic.mp3",
+        "Radiohead - Optimistic"
+      ) +
+      run.songLine(
+        "Radiohead/Kid A/CD 2/08 Idiotecque.mp3",
+        "Radiohead - Idioteque",
+        "90.0%"
+      )
+  );
+  assert.equal(run.code, 0);
+});
+
+test("reports the songs of an artist folder that Spotify has complete", async (t) => {
+  const run = await check(
+    t,
+    [],
+    {
+      "Hello Adele": [foundTracks("Adele - Hello")],
+      "Absolution Muse": [foundAlbums("Muse - Absolution")],
+      "Muse - Absolution": [foundSongs("Muse - Hysteria")],
+      "Endlessly Muse": [foundTracks("Muse - Endlessly")],
+    },
+    [
+      "Adele/Hello.mp3",
+      "Muse/Absolution/Endlessly.mp3",
+      "Muse/Absolution/Hysteria.mp3",
+    ]
+  );
+  assert.equal(run.noMatches, "");
+  assert.deepEqual(run.songMatches.split("\n").sort(), [
+    "",
+    ...["Adele/Hello", "Muse/Absolution/Endlessly", "Muse/Absolution/Hysteria"]
+      .map((song) => run.songLine(`${song}.mp3`).trimEnd()),
+  ]);
 });
 
 test("looks for the edition of an album that has all the songs", async (t) => {
@@ -608,13 +688,19 @@ test("leaves out a folder if the search of a song fails", async (t) => {
     t,
     [],
     {
+      "Hysteria Muse": [foundTracks("Muse - Hysteria")],
       "Uprising Muse": [failed(400, "Query too long")],
       "Nude Radiohead": [failed(400, "Query too long")],
     },
-    ["Muse/Unknown Album/Uprising.mp3", "Radiohead/Nude.mp3"]
+    [
+      "Muse/Unknown Album/Hysteria.mp3",
+      "Muse/Unknown Album/Uprising.mp3",
+      "Radiohead/Nude.mp3",
+    ]
   );
   assert.equal(run.matches, "");
   assert.equal(run.noMatches, "");
+  assert.equal(run.songMatches, "");
   assert.match(run.output, /album Unknown Album by Muse: .*Query too long/);
   assert.match(run.output, /artist Radiohead: .*Query too long/);
   assert.match(run.output, /Incomplete: 2 of 2 artists could not be checked/);
@@ -838,6 +924,25 @@ test(
 );
 
 test(
+  "leaves out the songs that the reports cannot hold",
+  { skip: process.platform === "win32" && "Windows does not allow these names" },
+  async (t) => {
+    const run = await check(
+      t,
+      [],
+      {
+        "Absolution Muse": [foundAlbums("Muse - Absolution")],
+        "Muse - Absolution": [foundSongs("Muse - Hysteria", "Muse - Endlessly")],
+      },
+      ["Muse/Absolution/Endles\tsly.mp3", "Muse/Absolution/Hysteria.mp3"]
+    );
+    assert.equal(run.matches, run.matchLine("Muse", "Muse - Absolution", "99.0%"));
+    assert.match(run.output, /Skipping ".*Endles\\tsly\.mp3"/);
+    assert.equal(run.songMatches, run.songLine("Muse/Absolution/Hysteria.mp3"));
+  }
+);
+
+test(
   "leaves out an artist folder that it cannot read and checks the rest",
   { skip: !process.getuid?.() && "Needs a user without access to every folder" },
   async (t) => {
@@ -954,7 +1059,8 @@ test("keeps the earlier reports if the credentials are rejected", async (t) => {
   const sandbox = createSandbox(t);
   sandbox.saveConfig(JSON.stringify({ ...credentials, clientSecret: "wrong" }));
   sandbox.addFolders("Radiohead");
-  for (const report of ["spotify_matches.txt", "no_matches.txt"]) {
+  const reports = ["spotify_matches.txt", "no_matches.txt", "song_matches.txt"];
+  for (const report of reports) {
     fs.writeFileSync(path.join(sandbox.cwd, report), "earlier");
   }
 
@@ -964,6 +1070,7 @@ test("keeps the earlier reports if the credentials are rejected", async (t) => {
   });
   assert.match(output, /Spotify answered 400: Invalid client/);
   assert.equal(code, 1);
-  assert.equal(sandbox.readReport("spotify_matches.txt"), "earlier");
-  assert.equal(sandbox.readReport("no_matches.txt"), "earlier");
+  for (const report of reports) {
+    assert.equal(sandbox.readReport(report), "earlier");
+  }
 });

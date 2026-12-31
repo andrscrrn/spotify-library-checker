@@ -169,31 +169,38 @@ export function findAlbums(artistName, albumName, albums) {
 }
 
 // Look for the songs of a folder among the ones of an album. Returns the similarity of
-// the least similar one, and the ones that are not there. These have `other` if there
-// is a song with the same title that is not the same one.
+// the least similar one, the ones that are there, each one with its `track` and its
+// similarity, and the ones that are not. These have `other` if there is a song with
+// the same title that is not the same one.
 export function compareSongs(songs, tracks) {
+  const found = [];
   const missing = [];
   let similarity = 1;
 
   for (const song of songs) {
-    let best = 0;
+    let best = null;
     let other;
     for (const track of tracks) {
       const title = compareFileTitle(song.name, track);
       if (title === 0) continue;
 
-      best = Math.max(best, Math.min(title, compareRecording(song, track)));
+      const match = {
+        track,
+        similarity: Math.min(title, compareRecording(song, track)),
+      };
+      if (isBetter(song, match, best)) best = match;
       other ??= track;
     }
 
-    if (best > 0) {
-      similarity = Math.min(similarity, best);
+    if (best?.similarity > 0) {
+      found.push({ song, ...best });
+      similarity = Math.min(similarity, best.similarity);
     } else {
       missing.push({ ...song, other });
     }
   }
 
-  return { missing, similarity };
+  return { found, missing, similarity };
 }
 
 // Find a song by the same artist in the results of a search, or null if there is
@@ -214,9 +221,8 @@ export function findSong(artistName, song, tracks) {
       artistMatch.similarity,
       compareRecording(song, track)
     );
-    if (!bestMatch || similarity > bestMatch.similarity) {
-      bestMatch = { track, artist: artistMatch.artist, similarity };
-    }
+    const match = { track, artist: artistMatch.artist, similarity };
+    if (isBetter(song, match, bestMatch)) bestMatch = match;
   }
 
   return bestMatch;
@@ -232,12 +238,27 @@ export function isPlayable({ available_markets: markets }) {
   return markets?.length !== 0;
 }
 
+// Check if a match is better than the best one so far. Of two with the same similarity,
+// the one with the closest length is more likely to be the same recording.
+function isBetter(song, match, best) {
+  if (!best) return true;
+  if (match.similarity !== best.similarity) {
+    return match.similarity > best.similarity;
+  }
+  return getDifference(song, match.track) < getDifference(song, best.track);
+}
+
+// Get how many seconds longer or shorter a song is on Spotify
+function getDifference(song, track) {
+  return Math.abs(song.seconds - track.duration_ms / 1000);
+}
+
 // Compare how long a song lasts here and on Spotify. With the same title it can still
 // be another recording, such as a live one, and those have another length.
 function compareRecording(song, track) {
   if (!isPlayable(track)) return 0;
 
-  const difference = Math.abs(song.seconds - track.duration_ms / 1000);
+  const difference = getDifference(song, track);
   if (difference <= 3) return 1;
   // It can be the silence at the end, or not
   return difference <= 10 ? 0.9 : 0;

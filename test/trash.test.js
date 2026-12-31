@@ -48,13 +48,14 @@ test("uses the trash of Windows, with the path outside the code", async (t) => {
   const [{ line, env }] = calls;
   assert.equal(calls.length, 1);
   assert.equal(line[0], "powershell");
-  // Without a trash Windows would delete the folder for good, so it must stop before
+  // Without a trash Windows would delete the folder for good, so it must stop before.
+  // A song needs another method.
   assert.match(
     line.at(-1),
-    /^\$ErrorActionPreference = 'Stop'; \$drive = \[IO\.DriveInfo\]\$env:FOLDER; .*DriveType -eq 'Fixed' .*if \(-not \$hasTrash\) \{ throw .*DeleteDirectory\(\$env:FOLDER, 'AllDialogs', 'SendToRecycleBin'\)$/
+    /^\$ErrorActionPreference = 'Stop'; \$drive = \[IO\.DriveInfo\]\$env:TRASH_PATH; .*DriveType -eq 'Fixed' .*if \(-not \$hasTrash\) \{ throw .*-LiteralPath \$env:TRASH_PATH -PathType Leaf; .*'DeleteFile'.*'DeleteDirectory'.*::\$method\(\$env:TRASH_PATH, 'AllDialogs', 'SendToRecycleBin'\)$/
   );
   assert.doesNotMatch(line.join(" "), /music/);
-  assert.equal(env.FOLDER, folder);
+  assert.equal(env.TRASH_PATH, folder);
   assert.equal(env.PATH, process.env.PATH);
 });
 

@@ -10,10 +10,12 @@ const home = fs.mkdtempSync(path.join(os.tmpdir(), "spotify-library-checker-"));
 process.env.HOME = home;
 process.env.USERPROFILE = home;
 assert.equal(os.homedir(), home);
-const { configExists, getConfig, setConfig } = await import("../config.js");
+const { configExists, getConfig, getSession, setConfig, setSession } =
+  await import("../config.js");
 
 const configDir = path.join(home, ".spotify-library-checker");
 const configFile = path.join(configDir, "config.json");
+const sessionFile = path.join(configDir, "session.json");
 
 beforeEach(() => fs.rmSync(configDir, { recursive: true, force: true }));
 after(() => fs.rmSync(home, { recursive: true, force: true }));
@@ -34,19 +36,30 @@ test("saves the credentials and replaces them", async () => {
   });
 });
 
+test("saves the session of the user apart from the credentials", async () => {
+  assert.equal(await getSession(), null);
+  await setSession({ refreshToken: "test" });
+  assert.equal(await configExists(), false);
+
+  await setConfig("test-id", "test-secret");
+  assert.deepEqual(await getSession(), { refreshToken: "test" });
+});
+
 test(
-  "only the owner can read the credentials",
+  "only the owner can read the credentials and the session",
   { skip: process.platform === "win32" && "Windows has no such permissions" },
   async () => {
-    const readMode = () => fs.statSync(configFile).mode & 0o777;
+    const readMode = (file) => fs.statSync(file).mode & 0o777;
 
     await setConfig("test-id", "test-secret");
-    assert.equal(readMode(), 0o600);
+    assert.equal(readMode(configFile), 0o600);
+    await setSession({ refreshToken: "test" });
+    assert.equal(readMode(sessionFile), 0o600);
 
     // Files saved by earlier versions were readable by everyone
     fs.chmodSync(configFile, 0o644);
     await setConfig("test-id", "test-secret");
-    assert.equal(readMode(), 0o600);
+    assert.equal(readMode(configFile), 0o600);
   }
 );
 

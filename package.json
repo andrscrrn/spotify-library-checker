@@ -10,11 +10,13 @@
   },
   "bin": {
     "spotify-library-checker": "index.js",
+    "spotify-library-checker-review": "review.js",
     "spotify-library-checker-delete": "spotify-checker-delete.js",
     "spotify-library-checker-configure": "configure.js"
   },
   "files": [
-    "*.js"
+    "*.js",
+    "review/"
   ],
   "scripts": {
     "start": "node index.js",

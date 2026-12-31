@@ -1,0 +1,652 @@
+:root {
+  color-scheme: light dark;
+  --page: light-dark(#ffffff, #161617);
+  --panel: light-dark(#f5f5f6, #1e1e20);
+  --line: light-dark(#dedee2, #333337);
+  --text: light-dark(#1b1b1e, #ededf0);
+  --soft: light-dark(#5d5d66, #a2a2ad);
+  --local: light-dark(#3b48c4, #a3acff);
+  --local-tint: light-dark(#eceefc, #262a4d);
+  --spotify: light-dark(#0c7137, #5bd88c);
+  --spotify-tint: light-dark(#e4f5ea, #17382a);
+  --delete: light-dark(#a8321f, #ff9d8a);
+  --delete-tint: light-dark(#fbe9e5, #45221c);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  display: grid;
+  grid-template: "artists artist" minmax(0, 1fr) "artists players" auto / 280px minmax(
+      0,
+      1fr
+    );
+  height: 100vh;
+  margin: 0;
+  background: var(--page);
+  color: var(--text);
+  font: 15px/1.4 system-ui, sans-serif;
+}
+
+h1,
+h2,
+h3,
+p,
+ul {
+  margin: 0;
+}
+
+button,
+input {
+  color: inherit;
+  font: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+button:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+a {
+  color: inherit;
+}
+
+:focus-visible {
+  outline: 2px solid var(--local);
+  outline-offset: 2px;
+}
+
+/* Artists */
+
+nav {
+  grid-area: artists;
+  display: flex;
+  flex-direction: column;
+  background: var(--panel);
+  border-right: 1px solid var(--line);
+}
+
+nav header,
+nav footer {
+  display: grid;
+  gap: 8px;
+  padding: 16px;
+}
+
+h1 {
+  font-size: 17px;
+}
+
+nav p {
+  color: var(--soft);
+  font-size: 13px;
+}
+
+#search {
+  width: 100%;
+  padding: 7px 10px;
+  background: var(--page);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+#nothing {
+  padding: 0 16px;
+}
+
+#artists {
+  flex: 1;
+  padding: 0 8px;
+  overflow-y: auto;
+  list-style: none;
+}
+
+#artists button {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  padding: 6px 8px;
+  background: none;
+  border: 0;
+  border-radius: 6px;
+  text-align: left;
+}
+
+#artists button:hover {
+  background: var(--line);
+}
+
+#artists button[aria-current="true"] {
+  background: var(--local-tint);
+  font-weight: 600;
+}
+
+.status {
+  flex: none;
+  color: var(--soft);
+  font-size: 13px;
+  font-weight: 400;
+}
+
+nav footer {
+  border-top: 1px solid var(--line);
+}
+
+nav footer button {
+  padding: 9px;
+  background: none;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  font-weight: 600;
+}
+
+/* The next step: another album, or the last screen when all of them are decided */
+#next:enabled,
+#next:disabled + #finish:enabled {
+  background: var(--local);
+  border-color: var(--local);
+  color: var(--page);
+}
+
+/* Albums of an artist */
+
+main {
+  grid-area: artist;
+  padding: 0 28px 40px;
+  overflow-y: auto;
+}
+
+main > h2,
+main > header {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  padding: 20px 0 12px;
+  background: var(--page);
+}
+
+main h2 {
+  font-size: 24px;
+}
+
+.album {
+  margin-bottom: 16px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  scroll-margin-top: 66px;
+}
+
+.album > header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  padding: 10px 14px;
+}
+
+.album h3 {
+  flex: 1;
+  min-width: 200px;
+  font-size: 16px;
+}
+
+.album h3 button {
+  width: 100%;
+  padding: 4px 0;
+  background: none;
+  border: 0;
+  font-weight: 600;
+  text-align: left;
+}
+
+.album h3 button::before {
+  content: "▸";
+  display: inline-block;
+  width: 18px;
+  color: var(--soft);
+}
+
+.album h3 button[aria-expanded="true"]::before {
+  content: "▾";
+}
+
+.album h3 small {
+  margin-left: 8px;
+  color: var(--soft);
+  font-size: 13px;
+  font-weight: 400;
+}
+
+.decision {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: end;
+  gap: 8px 16px;
+}
+
+.decision button {
+  padding: 6px 12px;
+  background: none;
+  border: 1px solid var(--line);
+}
+
+.decision button:first-child {
+  border-radius: 6px 0 0 6px;
+}
+
+.decision button:last-child {
+  margin-left: -1px;
+  border-radius: 0 6px 6px 0;
+}
+
+.decision button[aria-pressed="true"] {
+  position: relative;
+  background: var(--local-tint);
+  border-color: var(--local);
+  color: var(--local);
+  font-weight: 600;
+}
+
+.decision .delete[aria-pressed="true"] {
+  background: var(--delete-tint);
+  border-color: var(--delete);
+  color: var(--delete);
+}
+
+.error {
+  color: var(--delete);
+}
+
+.error:empty {
+  display: none;
+}
+
+.songs {
+  padding: 0 14px 10px;
+}
+
+.columns,
+.song {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.columns {
+  padding-bottom: 4px;
+  color: var(--soft);
+  font-size: 13px;
+}
+
+.song {
+  padding: 4px 0;
+}
+
+/* The buttons to decide about a song go below it, or next to it if they fit */
+.song .decision {
+  grid-column: 1 / -1;
+  margin-bottom: 8px;
+}
+
+@media (min-width: 1240px) {
+  .partial .columns,
+  .partial .song {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) 196px;
+  }
+
+  .song .decision {
+    grid-column: auto;
+    margin: 0;
+  }
+}
+
+.version {
+  display: grid;
+  grid-template-columns: 30px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 10px;
+  background: var(--panel);
+  border: 1px solid transparent;
+  border-radius: 8px;
+  text-align: left;
+}
+
+.version::before {
+  content: "▶";
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  background: var(--color);
+  border-radius: 50%;
+  color: var(--page);
+  font-size: 11px;
+}
+
+.version[aria-pressed="true"]::before {
+  content: "❚❚";
+  font-size: 9px;
+}
+
+button.version:hover,
+.version[aria-pressed="true"] {
+  border-color: var(--color);
+}
+
+.version[aria-pressed="true"] {
+  background: var(--tint);
+}
+
+.local {
+  --color: var(--local);
+  --tint: var(--local-tint);
+}
+
+.spotify {
+  --color: var(--spotify);
+  --tint: var(--spotify-tint);
+}
+
+.version.missing::before {
+  content: "?";
+  background: var(--line);
+  color: var(--text);
+}
+
+.version b {
+  display: block;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.version small {
+  display: block;
+  color: var(--soft);
+  font-size: 13px;
+}
+
+.version .length {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+/* The song on Spotify, and the button to add it to the library */
+.match {
+  container-type: inline-size;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 4px;
+}
+
+.match .error {
+  grid-column: 1 / -1;
+}
+
+.save {
+  width: 128px;
+  padding: 6px 8px;
+  background: none;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-size: 13px;
+}
+
+.save::before {
+  content: "+ ";
+}
+
+.save:hover {
+  border-color: var(--spotify);
+}
+
+.save.saved {
+  border-color: transparent;
+  color: var(--spotify);
+  font-weight: 600;
+}
+
+.save.saved::before {
+  content: "✓ ";
+}
+
+.save.saved:hover {
+  border-color: var(--spotify);
+}
+
+.save[aria-busy="true"] {
+  opacity: 0.5;
+}
+
+/* Only the symbol of the button, so that the names of the songs fit */
+@container (max-width: 440px) {
+  .save {
+    width: 40px;
+    font-size: 0;
+  }
+
+  .save::before {
+    font-size: 16px;
+  }
+}
+
+.message {
+  padding: 8px 0;
+  color: var(--soft);
+}
+
+.message button {
+  margin-left: 8px;
+}
+
+/* What goes to the trash */
+
+#trash > header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+}
+
+#move,
+dialog button {
+  padding: 9px 16px;
+  background: none;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  font-weight: 600;
+}
+
+#move,
+#confirm {
+  background: var(--delete);
+  border-color: var(--delete);
+  color: var(--page);
+}
+
+#result {
+  font-weight: 600;
+}
+
+#summary {
+  margin-bottom: 16px;
+  color: var(--soft);
+}
+
+#marked .album {
+  padding: 10px 14px;
+}
+
+#marked ul {
+  padding: 0;
+  list-style: none;
+}
+
+#marked li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 16px;
+  padding: 6px 0;
+}
+
+#marked li > button {
+  flex: 1;
+  min-width: 200px;
+  padding: 0;
+  background: none;
+  border: 0;
+  text-align: left;
+}
+
+/* The user changed their mind about this one */
+#marked li:not(:has(.delete[aria-pressed="true"])) > button {
+  opacity: 0.5;
+  text-decoration: line-through;
+}
+
+#marked b,
+#marked small {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
+#marked b {
+  font-weight: 600;
+}
+
+#marked small {
+  color: var(--soft);
+  font-size: 13px;
+}
+
+#marked li > .error {
+  flex-basis: 100%;
+}
+
+dialog {
+  max-width: min(420px, 100% - 32px);
+  padding: 20px;
+  background: var(--page);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  color: var(--text);
+}
+
+dialog::backdrop {
+  background: rgb(0 0 0 / 0.5);
+}
+
+dialog h2 {
+  font-size: 17px;
+}
+
+dialog p {
+  margin: 8px 0 20px;
+}
+
+dialog div {
+  display: flex;
+  justify-content: end;
+  gap: 8px;
+}
+
+/* Players */
+
+aside {
+  grid-area: players;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 20px;
+  min-height: 240px;
+  padding: 12px 28px 14px;
+  background: var(--panel);
+  border-top: 1px solid var(--line);
+}
+
+/* The players go at the bottom, so that they stay in place when the notes change */
+aside section {
+  display: flex;
+  flex-direction: column;
+}
+
+aside h2 {
+  color: var(--color);
+  font-size: 13px;
+}
+
+#local-title {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+#local-player {
+  width: 100%;
+  margin-top: auto;
+}
+
+#spotify-note {
+  margin-bottom: 6px;
+  color: var(--soft);
+  font-size: 13px;
+}
+
+#spotify-frame {
+  margin-top: auto;
+}
+
+/* With another color scheme, the corners of the frame would be white */
+iframe {
+  display: block;
+  border-radius: 12px;
+  color-scheme: light;
+}
+
+@media (max-width: 860px) {
+  body {
+    grid-template: "artists" 40vh "artist" minmax(0, 1fr) "players" auto / minmax(
+        0,
+        1fr
+      );
+  }
+
+  nav {
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
+  }
+
+  nav footer {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  #progress {
+    grid-column: 1 / -1;
+  }
+
+  main {
+    padding: 0 16px 16px;
+  }
+
+  aside {
+    padding: 10px 16px;
+  }
+
+  .song {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 8px 0;
+  }
+
+  .columns {
+    display: none;
+  }
+}

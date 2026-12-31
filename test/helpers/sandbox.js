@@ -2,17 +2,20 @@
 // configuration, reports, music library or trash.
 
 import { spawn } from "child_process";
+import { once } from "events";
 import fs from "fs";
+import http from "http";
 import os from "os";
 import path from "path";
+import { buffer } from "stream/consumers";
 import { stripVTControlCharacters } from "util";
 import { createSong } from "./create-media.js";
-import { albumUrl, artistUrl } from "./fake-spotify.js";
+import { albumUrl, artistUrl, songUrl } from "./fake-spotify.js";
 
 export const PROJECT_DIR = path.join(import.meta.dirname, "..", "..");
 
 const REDIRECT_FETCH = new URL("./redirect-fetch.js", import.meta.url).href;
-const FAKE_TRASH = new URL("./fake-trash.js", import.meta.url).href;
+const FAKE_SYSTEM = new URL("./fake-system.js", import.meta.url).href;
 const FAKE_TERMINAL = new URL("./fake-terminal.js", import.meta.url).href;
 const PROMPT = /(Client ID: |Client Secret: |\[y\/N\] )$/;
 
@@ -40,6 +43,32 @@ export function createSandbox(t) {
       fs.mkdirSync(path.join(music, path.dirname(name)), { recursive: true });
       fs.writeFileSync(path.join(music, name), content ?? createSong(song));
     }
+  }
+
+  // Start a command without waiting for its end
+  function start(command, { args = [], terminal, spotify, from = PROJECT_DIR }) {
+    const preloads = [REDIRECT_FETCH, FAKE_SYSTEM];
+    if (terminal) preloads.push(FAKE_TERMINAL);
+
+    return spawn(
+      process.execPath,
+      [
+        ...preloads.flatMap((file) => ["--import", file]),
+        path.join(from, command),
+        ...args,
+      ],
+      {
+        cwd,
+        env: {
+          ...process.env,
+          HOME: home,
+          USERPROFILE: home,
+          FAKE_SPOTIFY_URL: spotify?.url,
+          FAKE_TRASH: trash,
+        },
+        timeout: 10_000,
+      }
+    );
   }
 
   return {
@@ -72,8 +101,89 @@ export function createSandbox(t) {
       return `${path.join(music, folder)}\t${name}\t${url}\t${similarity}\n`;
     },
 
+    // Line of song_matches.txt for a song and what was found for it: the same one, or
+    // else an "Artist - Song"
+    songLine(file, name, similarity = "100.0%", url) {
+      const [artist] = file.split("/");
+      const title = path.parse(file).name.replace(/^\d+ /, "");
+      name ??= `${artist} - ${title}`;
+      url ??= songUrl(name);
+      return `${path.join(music, file)}\t${name}\t${url}\t${similarity}\n`;
+    },
+
+    // Write the reports as the check does: the folders with everything on Spotify, whose
+    // songs are there too, the other folders, and the songs of these that are there
+    saveReports(matches, noMatches = [], songs = []) {
+      const matched = matches
+        .filter((folder) => fs.existsSync(path.join(music, folder)))
+        .flatMap((folder) =>
+          fs
+            .readdirSync(path.join(music, folder), { recursive: true })
+            .filter((name) => /\.(mp3|m4a|wma)$/i.test(name))
+            .map((name) => `${folder}/${name.replaceAll(path.sep, "/")}`)
+        );
+      const lines = {
+        "spotify_matches.txt": matches.map((folder) => this.matchLine(folder)),
+        "no_matches.txt": noMatches.map((name) => `${path.join(music, name)}\n`),
+        "song_matches.txt": [...matched, ...songs].map((file) =>
+          this.songLine(file)
+        ),
+      };
+      for (const [name, content] of Object.entries(lines)) {
+        fs.writeFileSync(path.join(cwd, name), content.join(""));
+      }
+    },
+
     readReport(name) {
       return fs.readFileSync(path.join(cwd, name), "utf-8");
+    },
+
+    // Start the review, which ends with the test or with `stop`. Use `request` to ask
+    // for what the page uses, and `output` to get what it has printed until then.
+    async startReview(options = {}) {
+      const child = start("review.js", options);
+      const closed = once(child, "close");
+      const stop = () => {
+        child.kill();
+        return closed;
+      };
+      t.after(stop);
+
+      let output = "";
+      const url = await new Promise((resolve, reject) => {
+        for (const stream of [child.stdout, child.stderr]) {
+          stream.setEncoding("utf-8").on("data", (text) => {
+            output += text;
+            const [, opened] = output.match(/^Opened (.+)$/m) ?? [];
+            if (opened) resolve(opened);
+          });
+        }
+        closed.then(() => reject(new Error(`The review ended:\n${output}`)));
+      });
+
+      async function request(target, { method = "GET", headers, body } = {}) {
+        const sent = http.request(new URL(target, url), { method, headers });
+        // As it is, without solving any ".."
+        sent.path = target;
+        sent.end(body && JSON.stringify(body));
+        const [response] = await once(sent, "response");
+        const content = await buffer(response);
+        const isJson = response.headers["content-type"] === "application/json";
+        return {
+          status: response.statusCode,
+          headers: response.headers,
+          body: isJson ? JSON.parse(content) : content,
+        };
+      }
+
+      return {
+        url,
+        get output() {
+          return output;
+        },
+        request,
+        stop,
+      };
     },
 
     // Run a command and return its exit code and everything it printed. Each
@@ -81,31 +191,8 @@ export function createSandbox(t) {
     // Use `input` instead of `answers` to send everything at once, and
     // `terminal` to get what a person would see while typing.
     run(command, options = {}) {
-      const { args = [], answers = [], input, terminal, spotify } = options;
-      const { from = PROJECT_DIR } = options;
-      const preloads = [REDIRECT_FETCH, FAKE_TRASH];
-      if (terminal) preloads.push(FAKE_TERMINAL);
-
-      const child = spawn(
-        process.execPath,
-        [
-          ...preloads.flatMap((file) => ["--import", file]),
-          path.join(from, command),
-          ...args,
-        ],
-        {
-          cwd,
-          env: {
-            ...process.env,
-            HOME: home,
-            USERPROFILE: home,
-            FAKE_SPOTIFY_URL: spotify?.url,
-            FAKE_TRASH: trash,
-          },
-          timeout: 10_000,
-        }
-      );
-
+      const { answers = [], input } = options;
+      const child = start(command, options);
       if (input) child.stdin.end(input);
 
       const pending = [...answers];

@@ -117,6 +117,37 @@ test("gets the songs of an album from all its pages", async (t) => {
   assert.equal(requests[2].headers.Authorization, "Bearer test-token");
 });
 
+test("gets songs by their id, at most fifty at once", async (t) => {
+  const ids = Array.from({ length: 51 }, (_, i) => `id${i}`);
+  const answer = (ids) =>
+    toResponse({ status: 200, body: { tracks: ids.map((id) => ({ id })) } });
+  const { spotify, requests } = setUp(t, [
+    token(),
+    answer(ids.slice(0, 50)),
+    // Spotify answers this for a song that it does not have anymore
+    toResponse({ status: 200, body: { tracks: [null] } }),
+  ]);
+
+  assert.deepEqual(await spotify.getTracks(ids), [
+    ...ids.slice(0, 50).map((id) => ({ id })),
+    null,
+  ]);
+  const urls = requests.slice(1).map(({ url }) => new URL(url));
+  assert.deepEqual(
+    urls.map(({ origin, pathname }) => origin + pathname),
+    Array(2).fill("https://api.spotify.com/v1/tracks")
+  );
+  assert.deepEqual(
+    urls.map(({ searchParams }) => searchParams.get("ids")),
+    [ids.slice(0, 50).join(), "id50"]
+  );
+  assert.equal(requests[2].headers.Authorization, "Bearer test-token");
+
+  // Without any there is nothing to ask
+  assert.deepEqual(await spotify.getTracks([]), []);
+  assert.equal(requests.length, 3);
+});
+
 test("cuts the searches that Spotify rejects for their length", async (t) => {
   const { spotify, requests } = setUp(t, [
     token(),
