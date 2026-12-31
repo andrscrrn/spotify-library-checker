@@ -15,7 +15,7 @@ import { getId } from "../lib/library.js";
 // Create a sandbox with these songs, whose reports have these folders, and also these
 // songs of other ones. There is always another artist, as in any library.
 function setUp(t, files, reported, songs) {
-  const sandbox = createSandbox(t);
+  const sandbox = createSandbox(t, { areListsInHome: true });
   sandbox.saveConfig(JSON.stringify(credentials));
   sandbox.addFiles(...files);
   sandbox.saveReports(reported, ["Someone Else"], songs);
@@ -147,7 +147,7 @@ test("opens a page with the albums of each artist", async (t) => {
 test("only needs the lists of what Spotify has", async (t) => {
   const songs = ["Björk/Post/Isobel.mp3", "Muse/Hysteria.mp3"];
   const sandbox = setUp(t, [...songs, "Muse/Demo.mp3"], [], songs);
-  fs.rmSync(path.join(sandbox.cwd, "no_matches.txt"));
+  fs.rmSync(path.join(sandbox.lists, "no_matches.txt"));
   const { request } = await sandbox.startPage();
   const artists = (await request("/artists")).body;
   assert.deepEqual(
@@ -392,7 +392,7 @@ test("saves what the user decides about each album", async (t) => {
   // And go on another day. Only the exact words count.
   await stop();
   fs.appendFileSync(
-    path.join(sandbox.cwd, "review.txt"),
+    path.join(sandbox.lists, "review.txt"),
     `${line("Muse/Showbiz", "Delete")}\n`
   );
   const again = await sandbox.startPage();
@@ -404,7 +404,9 @@ test("saves what the user decides about each album", async (t) => {
 
   // It changes nothing else
   assert.deepEqual(fs.readdirSync(sandbox.trash), []);
-  assert.deepEqual(fs.readdirSync(sandbox.cwd).sort(), [
+  assert.deepEqual(fs.readdirSync(sandbox.cwd), []);
+  assert.deepEqual(fs.readdirSync(sandbox.lists).sort(), [
+    "config.json",
     "no_matches.txt",
     "review.txt",
     "song_matches.txt",
@@ -546,12 +548,12 @@ test("does not offer the songs that are links to nothing", async (t) => {
 });
 
 test("goes on if there are no lists for what the page asks", async (t) => {
-  const { cwd, saveReports, startPage, ...sandbox } = setUp(
+  const { lists, saveReports, startPage, ...sandbox } = setUp(
     t,
     ["Muse/Absolution/a.mp3"],
     ["Muse"]
   );
-  fs.rmSync(path.join(cwd, "spotify_matches.txt"));
+  fs.rmSync(path.join(lists, "spotify_matches.txt"));
   const { request } = await startPage();
   const decide = sandbox.decide("delete", "Muse/Absolution");
   for (const [target, options] of [
@@ -733,7 +735,7 @@ test("goes on after moving everything to the trash", async (t) => {
 
 test("only moves what the user marked and saw in the page", async (t) => {
   const albums = ["Muse/Absolution", "Muse/Showbiz", "Muse/Drones", "Muse/Origin"];
-  const { review, id, decide, move, listMusic, listTrash, readDecided, cwd } =
+  const { review, id, decide, move, listMusic, listTrash, readDecided, lists } =
     await setUpMarked(
       t,
       albums.map((album) => `${album}/song.mp3`),
@@ -777,7 +779,7 @@ test("only moves what the user marked and saw in the page", async (t) => {
   // Or changed their mind
   await decide(null, "Muse/Origin");
   assert.equal((await move("Muse/Origin")).status, 409);
-  fs.rmSync(path.join(cwd, "review.txt"));
+  fs.rmSync(path.join(lists, "review.txt"));
   const { status: late, body: answer } = await move("Muse/Origin");
   assert.equal(late, 409);
   assert.match(answer.error, /^Nothing was moved/);
@@ -1009,7 +1011,7 @@ test("adds songs to the library of the user on Spotify", async (t) => {
     credentials
   );
   // This is not a decision about the album
-  assert.equal(fs.existsSync(path.join(sandbox.cwd, "review.txt")), false);
+  assert.equal(fs.existsSync(path.join(sandbox.lists, "review.txt")), false);
 });
 
 test("changes nothing if the user does not give permission", async (t) => {
@@ -1111,10 +1113,10 @@ test("does not answer to other websites", async (t) => {
     const callback = await request("/callback?code=1&state=1", { headers });
     assert.equal(callback.status, status === 200 ? 303 : status);
     assert.equal(
-      fs.existsSync(path.join(sandbox.cwd, "review.txt")),
+      fs.existsSync(path.join(sandbox.lists, "review.txt")),
       status === 200
     );
-    fs.rmSync(path.join(sandbox.cwd, "review.txt"), { force: true });
+    fs.rmSync(path.join(sandbox.lists, "review.txt"), { force: true });
   }
 
   // Not even to move what the user marked

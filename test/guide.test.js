@@ -23,7 +23,7 @@ const findMuse = () => ({ "Absolution Muse": [foundAlbums("Muse - Absolution")] 
 
 // Create a sandbox with these albums, for someone who has already connected to Spotify
 async function setUp(t, albums, answers) {
-  const sandbox = createSandbox(t);
+  const sandbox = createSandbox(t, { areListsInHome: true });
   sandbox.saveConfig(JSON.stringify(credentials));
   sandbox.addFolders(...albums);
   const spotify = await startFakeSpotify(t, answers);
@@ -47,7 +47,7 @@ const read = (folder) =>
     .sort();
 
 test("does everything in the terminal, step by step", async (t) => {
-  const { run, configFile, home, music, cwd, trash } = await setUp(
+  const { run, configFile, home, music, trash } = await setUp(
     t,
     ["Adele/19", "Muse/Absolution", "Muse/My Mixtape"],
     { ...findAdele(), ...findMuse() }
@@ -69,7 +69,7 @@ test("does everything in the terminal, step by step", async (t) => {
   assert.match(output, /Check this folder\? \[Y\/n\] /);
   assert.match(output, /Processing complete!\nSpotify has all the songs of 2 albums\.\n/);
   assert.deepEqual(getActions(output), [DECIDE, LISTEN, CHECK, FINISH]);
-  assert.ok(output.endsWith(`run this again in this folder: ${cwd}\n`), output);
+  assert.ok(output.endsWith("\nTo go on another day, run this again\n"), output);
   assert.equal(code, 0);
   assert.deepEqual(read(trash), ["Absolution"]);
   assert.deepEqual(read(usual), ["Adele/19", "Muse/My Mixtape"]);
@@ -125,9 +125,10 @@ test("asks for the folder until it is the right one", async (t) => {
       "2",
     ],
   });
+  // The errors can come after the next question, because they use another output
   for (const text of [
-    "Write or drag a folder here: Write the path of a folder.\n",
-    "Write or drag a folder here: The provided directory does not exist.\n",
+    "Write the path of a folder.\n",
+    "The provided directory does not exist.\n",
     NO_ARTISTS,
     "1 artist and 1 album: Photos\nThere are no songs in its artist folders.\n",
     `The artists seem to be in ${path.join(above, "My Music")}\n`,
@@ -262,7 +263,7 @@ test("starts where the user left it", async (t) => {
 });
 
 test("moves to the trash what the user marked in the page", async (t) => {
-  const { run, cwd, music, trash, saveReports, addFiles } = await setUp(t, [
+  const { run, lists, music, trash, saveReports, addFiles } = await setUp(t, [
     "Adele/19",
     "Muse/Absolution",
   ]);
@@ -280,7 +281,7 @@ test("moves to the trash what the user marked in the page", async (t) => {
   const lines = ["Adele/19", songs[0]].map(
     (file) => `${path.join(music, file)}\tdelete\n`
   );
-  fs.writeFileSync(path.join(cwd, "review.txt"), lines.join(""));
+  fs.writeFileSync(path.join(lists, "review.txt"), lines.join(""));
   const { output } = await run({ answers: ["1", "y", "4"] });
   assert.ok(output.includes(`  1. ${MOVE}\n`));
   assert.match(output, /Move 1 folder and 1 song to the trash\? \[y\/N\] /);

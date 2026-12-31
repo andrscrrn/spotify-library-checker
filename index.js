@@ -5,6 +5,7 @@ import { requireConfig } from "./lib/config.js";
 import { findFolder, lookInside, NO_ARTISTS } from "./lib/folders.js";
 import { runGuide } from "./lib/guide.js";
 import { readMusicFolder } from "./lib/library.js";
+import { areListsHere, findLists } from "./lib/lists.js";
 import { startPage } from "./lib/page.js";
 import { checkInTerminal, STOPPED_CODE } from "./lib/terminal.js";
 
@@ -22,17 +23,24 @@ Options:
   -v, --version   Show the version
 
 The music folder has a folder for each artist, with a folder for each album inside.
-The lists are in the folder where you run the command, for the other commands too:
+
+What it finds is saved in ~/.spotify-library-checker, so you can go on from any folder.
+With <folder> it writes the lists in the folder where you run it, and there the other
+commands use those.
+
+Other commands:
   spotify-library-checker-delete      Move the matches to the trash from the terminal
   spotify-library-checker-configure   Connect to Spotify, or to another account`;
 
-const NEXT = `
-To go on, run one of these in this same folder:
+const getPlace = () => (areListsHere() ? " in this same folder" : "");
+
+const getNext = () => `
+To go on, run one of these${getPlace()}:
   spotify-library-checker          Listen to them in your browser, and decide there
   spotify-library-checker-delete   Decide here, folder by folder`;
 
-const CONTINUE = `
-To check only the ones that are left, run this in this same folder:
+const getContinue = () => `
+To check only the ones that are left, run this${getPlace()}:
   spotify-library-checker --continue`;
 
 // Get the folder that the user wrote, or the one of the lists to go on with their check
@@ -40,7 +48,7 @@ async function getFolder(written) {
   if (!written) {
     const folder = await readMusicFolder();
     if (folder) return folder;
-    throw new Error("There is no check in this folder to go on with.");
+    throw new Error("There is no check to go on with.");
   }
 
   const folder = await findFolder(written);
@@ -62,9 +70,9 @@ async function check(written, isContinuing) {
     process.exitCode = isStopped ? STOPPED_CODE : 1;
     // Without the lists of this folder there is nothing to go on with
     const hasLists = isSaved || (isContinuing && (await readMusicFolder()) === folder);
-    if (hasLists) console.log(CONTINUE);
+    if (hasLists) console.log(getContinue());
   }
-  if (isSaved) console.log(NEXT);
+  if (isSaved) console.log(getNext());
 }
 
 const options = {
@@ -87,6 +95,8 @@ runCommand(
     if (cli && isContinuing) {
       throw new Error("Write only one of them. --cli offers to go on with the last check.");
     }
+    // The check of a folder always writes its lists in the current one
+    if (cli || !folder) await findLists();
     if (cli) await runGuide(folder && (await findFolder(folder)));
     else if (folder || isContinuing) await check(folder, isContinuing);
     else await startPage();

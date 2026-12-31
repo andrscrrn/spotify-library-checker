@@ -82,18 +82,13 @@ test("fails when the credentials cannot be saved", async () => {
   await assert.rejects(setConfig(credentials), { code: "EEXIST" });
 });
 
-test("remembers the music folder of the lists in each folder", async (t) => {
-  assert.equal(await getMusicFolder(), null);
-  await setMusicFolder("/music");
-
-  const cwd = process.cwd();
-  t.after(() => process.chdir(cwd));
-  process.chdir(home);
-  assert.equal(await getMusicFolder(), null);
-  await setMusicFolder("/other");
-  assert.equal(await getMusicFolder(), "/other");
-  process.chdir(cwd);
-  assert.equal(await getMusicFolder(), "/music");
+test("remembers the music folder of the lists in each folder", async () => {
+  assert.equal(await getMusicFolder("/lists"), null);
+  await setMusicFolder("/lists", "/music");
+  assert.equal(await getMusicFolder("/others"), null);
+  await setMusicFolder("/others", "/other music");
+  assert.equal(await getMusicFolder("/others"), "/other music");
+  assert.equal(await getMusicFolder("/lists"), "/music");
 });
 
 test("deletes the credentials and the session, but not the music folders", async () => {
@@ -101,10 +96,10 @@ test("deletes the credentials and the session, but not the music folders", async
   await removeConfig();
   await setConfig(credentials);
   await setSession({ refreshToken: "test" });
-  await setMusicFolder("/music");
+  await setMusicFolder("/lists", "/music");
   await removeConfig();
   assert.deepEqual(fs.readdirSync(configDir), ["checks.json"]);
-  assert.equal(await getMusicFolder(), "/music");
+  assert.equal(await getMusicFolder("/lists"), "/music");
 });
 
 test("is still connected if it cannot delete everything", async () => {

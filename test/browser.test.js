@@ -21,7 +21,7 @@ const options = { skip: !browserPath && "This computer has no Chrome" };
 // Open the page of someone who has these songs, and whose last check found them all but
 // the ones called "Demo"
 async function openReview(t, files, { hash = "", answers } = {}) {
-  const sandbox = createSandbox(t);
+  const sandbox = createSandbox(t, { areListsInHome: true });
   sandbox.saveConfig(JSON.stringify(credentials));
   sandbox.addFiles(...files);
   const names = files.map((file) => file.name ?? file);
@@ -36,7 +36,7 @@ async function openReview(t, files, { hash = "", answers } = {}) {
 }
 
 test("does everything, from the credentials to the trash", options, async (t) => {
-  const sandbox = createSandbox(t);
+  const sandbox = createSandbox(t, { areListsInHome: true });
   sandbox.addFolders("Adele/19", "Muse/Absolution", "Muse/My Mixtape", "Muse/Showbiz");
   const usual = path.join(sandbox.home, "Music", "Music", "Media", "Music");
   fs.mkdirSync(path.dirname(usual), { recursive: true });
@@ -143,7 +143,7 @@ test("does everything, from the credentials to the trash", options, async (t) =>
 });
 
 test("stops the check, and goes on with it", options, async (t) => {
-  const sandbox = createSandbox(t);
+  const sandbox = createSandbox(t, { areListsInHome: true });
   const { music } = sandbox;
   sandbox.saveConfig(JSON.stringify(credentials));
   sandbox.addFolders("Adele/19", "Muse/Absolution", "Radiohead/Kid A");
@@ -319,7 +319,7 @@ test("sees that the user disconnected in another tab", options, async (t) => {
 });
 
 test("chooses a folder while it looks for the usual ones", options, async (t) => {
-  const sandbox = createSandbox(t);
+  const sandbox = createSandbox(t, { areListsInHome: true });
   const { home, music } = sandbox;
   sandbox.saveConfig(JSON.stringify(credentials));
   sandbox.addFolders("Songs/Adele/25", "Songs/Muse/Absolution");
@@ -361,7 +361,7 @@ test("chooses a folder while it looks for the usual ones", options, async (t) =>
 });
 
 test("starts another check right after the last one", options, async (t) => {
-  const sandbox = createSandbox(t);
+  const sandbox = createSandbox(t, { areListsInHome: true });
   sandbox.saveConfig(JSON.stringify(credentials));
   sandbox.addFolders("Adele/19");
   const spotify = await startFakeSpotify(t, {

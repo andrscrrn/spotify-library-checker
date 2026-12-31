@@ -20,7 +20,9 @@ const FAKE_TERMINAL = new URL("./fake-terminal.js", import.meta.url).href;
 // The end of any question
 const PROMPT = /(?:: |\[(?:y\/N|Y\/n)\] )$/;
 
-export function createSandbox(t) {
+// The page and the step by step mode keep the lists in the folder of the program, which is
+// in the home folder. The check of a folder writes them in the current one.
+export function createSandbox(t, { areListsInHome = false } = {}) {
   // The temporary folder of macOS is a link, and the reports have real paths
   const root = fs.mkdtempSync(
     path.join(fs.realpathSync(os.tmpdir()), "spotify-library-checker-")
@@ -33,7 +35,9 @@ export function createSandbox(t) {
   const trash = path.join(root, "trash");
   for (const dir of [home, cwd, music, trash]) fs.mkdirSync(dir);
 
-  const configFile = path.join(home, ".spotify-library-checker", "config.json");
+  const programFolder = path.join(home, ".spotify-library-checker");
+  const configFile = path.join(programFolder, "config.json");
+  const lists = areListsInHome ? programFolder : cwd;
 
   // Add songs, each one as "Artist/Album/Song.mp3" or as { name, artist, seconds } to
   // choose what the file says. With `content` it is not a song.
@@ -66,7 +70,7 @@ export function createSandbox(t) {
   // Start a command without waiting for its end
   function start(command, options) {
     const { args = [], terminal, spotify, choice, from = PROJECT_DIR } = options;
-    const { timeout = 10_000 } = options;
+    const { timeout = 10_000, currentFolder = cwd } = options;
     const preloads = [REDIRECT_FETCH, FAKE_SYSTEM];
     if (terminal) preloads.push(FAKE_TERMINAL);
 
@@ -78,7 +82,7 @@ export function createSandbox(t) {
         ...args,
       ],
       {
-        cwd,
+        cwd: currentFolder,
         env: {
           ...process.env,
           HOME: home,
@@ -100,6 +104,7 @@ export function createSandbox(t) {
     music,
     trash,
     configFile,
+    lists,
 
     addFiles,
     matchLine,
@@ -130,21 +135,22 @@ export function createSandbox(t) {
             .filter((name) => /\.(mp3|m4a|wma)$/i.test(name))
             .map((name) => `${folder}/${name.replaceAll(path.sep, "/")}`)
         );
-      const lines = {
+      const contents = {
         "spotify_matches.txt": matches.map((folder) => matchLine(folder)),
         "no_matches.txt": noMatches.map((name) => `${path.join(music, name)}\n`),
         "song_matches.txt": [...matched, ...songs].map((file) =>
           songLine(file)
         ),
       };
-      for (const [name, content] of Object.entries(lines)) {
-        fs.writeFileSync(path.join(cwd, name), content.join(""));
+      fs.mkdirSync(lists, { recursive: true });
+      for (const [name, lines] of Object.entries(contents)) {
+        fs.writeFileSync(path.join(lists, name), lines.join(""));
       }
     },
 
     // Get what a list has, or null if there is none
     readReport(name) {
-      const file = path.join(cwd, name);
+      const file = path.join(lists, name);
       return fs.existsSync(file) ? fs.readFileSync(file, "utf-8") : null;
     },
 

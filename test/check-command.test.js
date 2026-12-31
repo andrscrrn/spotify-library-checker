@@ -1473,7 +1473,7 @@ test("cannot go on without the lists of a check", async (t) => {
   const { code, output } = await createSandbox(t).run("index.js", {
     args: ["--continue"],
   });
-  assert.match(output, /There is no check in this folder to go on with/);
+  assert.match(output, /There is no check to go on with/);
   assert.equal(code, 1);
 });
 
@@ -1504,7 +1504,9 @@ test("says how to go on only if there are lists of that folder", async (t) => {
   const run = async (...args) => {
     const { output } = await sandbox.run("index.js", { args, spotify });
     assert.match(output, /The lists stay as they were/);
-    return /^  spotify-library-checker --continue$/m.test(output);
+    return /, run this in this same folder:\n  spotify-library-checker --continue$/m.test(
+      output
+    );
   };
 
   const folder = path.join(sandbox.music, "New");

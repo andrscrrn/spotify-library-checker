@@ -17,7 +17,7 @@ import { getId } from "../lib/library.js";
 
 // Start the page of someone who has these albums, and has already connected to Spotify
 async function setUp(t, albums, answers, options) {
-  const sandbox = createSandbox(t);
+  const sandbox = createSandbox(t, { areListsInHome: true });
   sandbox.saveConfig(JSON.stringify(credentials));
   sandbox.addFolders(...albums);
   const spotify = await startFakeSpotify(t, answers);
@@ -59,14 +59,13 @@ const names = (artists) =>
   artists.map(({ name, albums }) => [name, ...albums.map(({ name }) => name)]);
 
 test("connects to Spotify with the credentials that the user writes", async (t) => {
-  const sandbox = createSandbox(t);
+  const sandbox = createSandbox(t, { areListsInHome: true });
   const spotify = await startFakeSpotify(t);
   const { request } = await sandbox.startPage({ spotify });
   assert.deepEqual((await request("/state")).body, {
     isConnected: false,
     dashboardUrl: "https://developer.spotify.com/dashboard",
     redirectUri: "http://127.0.0.1:8731/callback",
-    listsFolder: sandbox.cwd,
     isChecking: false,
     lastCheck: null,
   });
@@ -99,7 +98,7 @@ test("connects to Spotify with the credentials that the user writes", async (t) 
 });
 
 test("does not save credentials that it could not try", async (t) => {
-  const sandbox = createSandbox(t);
+  const sandbox = createSandbox(t, { areListsInHome: true });
   const spotify = await startFakeSpotify(t);
   const { request } = await sandbox.startPage({ spotify });
   spotify.shutDown();
@@ -156,7 +155,8 @@ test("disconnects from Spotify, and keeps the rest", async (t) => {
 
   fs.writeFileSync(sessionFile, "{}");
   assert.equal((await disconnect()).status, 200);
-  assert.deepEqual(fs.readdirSync(folder), ["checks.json"]);
+  assert.equal(fs.existsSync(configFile), false);
+  assert.equal(fs.existsSync(sessionFile), false);
   assert.deepEqual(readLists(), lists);
   const state = await getState();
   assert.equal(state.isConnected, false);
@@ -209,7 +209,7 @@ test("stops the check if the user disconnects", async (t) => {
 });
 
 test("asks for what each step needs", async (t) => {
-  const sandbox = createSandbox(t);
+  const sandbox = createSandbox(t, { areListsInHome: true });
   sandbox.addFolders("Muse/Absolution");
   const { request } = await sandbox.startPage();
   const check = { method: "POST", body: { folder: sandbox.music } };
@@ -227,7 +227,7 @@ test("asks for what each step needs", async (t) => {
   await isRefused(/^Check your music first/, "/artists");
   // The check of version 1 did not write the list of the songs
   sandbox.saveReports(["Muse"]);
-  fs.rmSync(path.join(sandbox.cwd, "song_matches.txt"));
+  fs.rmSync(path.join(sandbox.lists, "song_matches.txt"));
   await isRefused(/^Check your music first/, "/artists");
   assert.equal((await request("/state")).body.lastCheck, null);
 
@@ -293,7 +293,7 @@ test("suggests where the music is, and looks inside other folders", async (t) =>
 });
 
 test("opens the window of the system to choose a folder", async (t) => {
-  const sandbox = createSandbox(t);
+  const sandbox = createSandbox(t, { areListsInHome: true });
   sandbox.addFolders("Muse/Absolution");
   const { request } = await sandbox.startPage({ choice: sandbox.music });
   const { status, body } = await request("/dialog", { method: "POST" });
@@ -305,7 +305,7 @@ test("opens the window of the system to choose a folder", async (t) => {
   });
 
   // The user closes it
-  const closed = await createSandbox(t).startPage();
+  const closed = await createSandbox(t, { areListsInHome: true }).startPage();
   assert.equal((await closed.request("/dialog", { method: "POST" })).body, null);
 });
 
@@ -436,7 +436,7 @@ test("stops the check, and goes on with it later", async (t) => {
 });
 
 test("goes on with lists that have the path written in another way", async (t) => {
-  const { check, waitFor, getState, saveReports, root, cwd, music, request } = await setUp(
+  const { check, waitFor, getState, saveReports, root, lists, music, request } = await setUp(
     t,
     ["Adele/19", "Blur/13", "Muse/Absolution"],
     { "Absolution Muse": [foundAlbums("Muse - Absolution")] }
@@ -449,7 +449,7 @@ test("goes on with lists that have the path written in another way", async (t) =
   fs.symlinkSync(music, link, "junction");
   saveReports(["Adele", "Blur"]);
   for (const name of ["spotify_matches.txt", "song_matches.txt"]) {
-    const file = path.join(cwd, name);
+    const file = path.join(lists, name);
     fs.writeFileSync(file, fs.readFileSync(file, "utf-8").replaceAll(music, link));
   }
   const { folder, left } = (await getState()).lastCheck;
@@ -584,7 +584,7 @@ test("shows the cover of each album", async (t) => {
 });
 
 test("sees the lists of another check that runs in the terminal", async (t) => {
-  const { request, getState, music, cwd, addFolders, saveReports } = await setUp(t, [
+  const { request, getState, music, lists, addFolders, saveReports } = await setUp(t, [
     "Muse/Absolution",
   ]);
   saveReports(["Muse"]);
@@ -601,13 +601,13 @@ test("sees the lists of another check that runs in the terminal", async (t) => {
   assert.equal((await request(album)).body[0].track.title, "song");
 
   // Or that the user deletes
-  fs.rmSync(path.join(cwd, "spotify_matches.txt"));
+  fs.rmSync(path.join(lists, "spotify_matches.txt"));
   assert.equal((await getState()).lastCheck, null);
   assert.equal((await request("/artists")).status, 409);
 });
 
 test("asks for the songs of an album again if another check found others", async (t) => {
-  const { request, music, cwd, saveReports, songLine, addFiles } = await setUp(t, []);
+  const { request, music, lists, saveReports, songLine, addFiles } = await setUp(t, []);
   const file = "Muse/Absolution/Hysteria.mp3";
   addFiles(file);
   saveReports(["Muse"]);
@@ -618,7 +618,7 @@ test("asks for the songs of an album again if another check found others", async
   assert.equal(await getTitle(), "Hysteria");
 
   const line = songLine(file, "Muse - Hysteria (Live)");
-  fs.writeFileSync(path.join(cwd, "song_matches.txt"), line);
+  fs.writeFileSync(path.join(lists, "song_matches.txt"), line);
   await request("/artists");
   assert.equal(await getTitle(), "Hysteria (Live)");
 });

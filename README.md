@@ -21,7 +21,7 @@ Moving from your own music files to Spotify? This tool finds which of your album
 npx spotify-library-checker
 ```
 
-It opens a page in your browser that takes you through everything, step by step. Leave the terminal open until you finish. To go on another day, open it and run the same again. If you had changed to another folder there, do it from the same one.
+It opens a page in your browser that takes you through everything, step by step. Leave the terminal open until you finish. To go on another day, open it and run the same again.
 
 If you prefer the terminal, this does everything there, but without listening to the songs:
 
@@ -86,7 +86,7 @@ npm install -g spotify-library-checker
 | `spotify-library-checker-delete` | Moves to the trash what you decide, from the terminal |
 | `spotify-library-checker-configure` | Connects to Spotify from the terminal, or to another account |
 
-All of them have a `--help`. The check saves [some lists](#output-format) in the folder where you run it, so run the other commands in the same one.
+All of them have a `--help`. What the tool finds and what you decide is saved in `~/.spotify-library-checker`, so you can go on from any folder. The command that only checks a music folder is different: it writes [its lists](#output-format) in the folder where you run it, so run the other commands in the same one.
 
 With `npx`, write the last two this way:
 
@@ -97,6 +97,8 @@ npx -p spotify-library-checker spotify-library-checker-delete
 ### Upgrading From Another Version
 
 Version 2.1 has the page and the step by step mode in the terminal. The commands of 2.0 and its lists still work, but run the check again before you delete anything. Version 2.0 did not see the songs whose name starts with a dot, such as `...And Justice for All.mp3`, so its list can have folders with one that is not on Spotify.
+
+Version 2.1.0 saved everything in the folder where you ran it. To go on with that, run the tool in the same folder.
 
 If you come from version 1:
 
@@ -121,7 +123,7 @@ To look for your music on Spotify, the tool needs two codes of your own, which a
 
 The page asks Spotify if they work before it saves them in `~/.spotify-library-checker/config.json`, which only your user can read.
 
-To use another account, or if you do not need the tool anymore, press "Disconnect" in this step. It deletes the two codes from your computer, and also the permission to [add songs to your library](#add-songs-to-your-library). Your music, the lists and what you decided stay as they are.
+To use another account, or if you do not need the tool anymore, press "Disconnect" in this step. It deletes the two codes from your computer, and also the permission to [add songs to your library](#add-songs-to-your-library). Your music, the lists and what you decided stay as they are. If you do not need the lists either, delete the folder `~/.spotify-library-checker`.
 
 ### 2. Check
 
@@ -228,6 +230,8 @@ You can also run each step on its own, for example in a script.
 spotify-library-checker "/path/to/your/music"
 ```
 
+It writes [its lists](#output-format) in the folder where you run it.
+
 Press Ctrl+C to stop it. It keeps what it found until then, and this goes on with the rest:
 
 ```bash
@@ -238,7 +242,7 @@ It also checks what is new since the last time: other artists, other albums of a
 
 #### Delete
 
-Run this in the same folder where you ran the check:
+Run this in the same folder where you ran the check, or in any folder if you did it in the page or with `--cli`:
 
 ```bash
 spotify-library-checker-delete
@@ -267,7 +271,7 @@ https://open.spotify.com/album/...
 Move "Copper & Fern" to the trash? (q to stop) [y/N]
 ```
 
-Answer `y` to move the folder, or press Enter to keep it. It skips the folders with songs that you added after the check, because nobody has looked for them on Spotify. If you decided in the page and you want to be asked about each folder instead, delete `review.txt`.
+Answer `y` to move the folder, or press Enter to keep it. It skips the folders with songs that you added after the check, because nobody has looked for them on Spotify. If you decided in the page and you want to be asked about each folder instead, delete [`review.txt`](#reviewtxt).
 
 #### Configure
 
@@ -294,7 +298,11 @@ Spotify does not always give the same results for the same search, so a few fold
 
 ## Output Format
 
-The check writes three lists in the folder where you run it, in place of the ones of the last check. What you decide goes in a fourth one. They have a path in each line, and their columns are separated by tabs.
+The check writes three lists, in place of the ones of the last check. What you decide goes in a fourth one. They have a path in each line, and their columns are separated by tabs.
+
+They are in `~/.spotify-library-checker`, which is inside the folder of your user. macOS hides it because its name starts with a dot, so press Cmd+Shift+. in Finder to see it.
+
+The lists of `spotify-library-checker "/path/to/your/music"` are in the folder where you run it instead. If you open the page or run another command there, it uses those.
 
 ### spotify_matches.txt
 

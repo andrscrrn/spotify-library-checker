@@ -103,8 +103,7 @@ byId("path").addEventListener("keydown", (event) => {
 });
 
 async function showFolders() {
-  const { lastCheck, listsFolder } = state;
-  byId("lists-folder").textContent = listsFolder;
+  const { lastCheck } = state;
   byId("choose-title").textContent = lastCheck
     ? "Check again, or another folder"
     : "Choose your music folder";
