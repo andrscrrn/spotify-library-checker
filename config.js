@@ -19,7 +19,7 @@ export async function setConfig(clientId, clientSecret) {
     // Ensure config directory exists
     await fs.mkdir(CONFIG_DIR, { recursive: true });
 
-    // Write config file
+    // Write config file. It holds a secret, so only its owner can read it.
     await fs.writeFile(
       CONFIG_FILE,
       JSON.stringify(
@@ -29,8 +29,11 @@ export async function setConfig(clientId, clientSecret) {
         },
         null,
         2
-      )
+      ),
+      { mode: 0o600 }
     );
+    // `mode` only applies to new files, so fix the ones that already existed
+    await fs.chmod(CONFIG_FILE, 0o600);
 
     return true;
   } catch (error) {

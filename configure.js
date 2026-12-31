@@ -1,19 +1,10 @@
 #!/usr/bin/env node
 
-import readline from "readline";
 import { setConfig } from "./config.js";
-
-function question(rl, query) {
-  return new Promise((resolve) => {
-    rl.question(query, resolve);
-  });
-}
+import { createPrompt } from "./prompt.js";
 
 async function main() {
-  const rl = readline.createInterface({
-    input: process.stdin,
-    output: process.stdout,
-  });
+  const prompt = createPrompt({ hidden: true });
 
   console.log("\nSpotify Library Checker - Configuration\n");
   console.log("Please enter your Spotify API credentials.");
@@ -22,8 +13,9 @@ async function main() {
   );
 
   try {
-    const clientId = await question(rl, "Client ID: ");
-    const clientSecret = await question(rl, "Client Secret: ");
+    // Copied credentials can bring spaces along
+    const clientId = (await prompt.ask("Client ID: ")).trim();
+    const clientSecret = (await prompt.ask("Client Secret: ")).trim();
 
     if (!clientId || !clientSecret) {
       console.error("\nError: Both Client ID and Client Secret are required.");
@@ -45,7 +37,7 @@ async function main() {
     console.error("\nAn error occurred:", error.message);
     process.exit(1);
   } finally {
-    rl.close();
+    prompt.close();
   }
 }
 

@@ -1,7 +1,7 @@
 {
   "name": "spotify-library-checker",
   "version": "1.0.5",
-  "description": "A Node.js utility to help you clean up your local music library by checking which artists are available on Spotify",
+  "description": "A Node.js utility to help you clean up your local music library by checking which artists and albums are available on Spotify",
   "main": "index.js",
   "type": "module",
   "funding": {
@@ -13,8 +13,13 @@
     "spotify-library-checker-delete": "spotify-checker-delete.js",
     "spotify-library-checker-configure": "configure.js"
   },
+  "files": [
+    "*.js"
+  ],
   "scripts": {
-    "start": "node index.js"
+    "start": "node index.js",
+    "test": "node --test test/*.test.js",
+    "test:live": "node --test test/spotify.live.js"
   },
   "keywords": [
     "spotify",
@@ -35,7 +40,10 @@
   },
   "homepage": "https://github.com/andrscrrn/spotify-library-checker#readme",
   "license": "ISC",
+  "engines": {
+    "node": ">=22"
+  },
   "dependencies": {
-    "spotify-web-api-node": "^5.0.2"
+    "music-metadata": "^13.2.2"
   }
 }
