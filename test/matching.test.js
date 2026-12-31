@@ -8,7 +8,7 @@ import {
   findSong,
   getAlbumQuery,
   getSongQuery,
-} from "../matching.js";
+} from "../lib/matching.js";
 import { foundAlbums, foundTracks } from "./helpers/fake-spotify.js";
 
 const artists = (...names) => names.map((name) => ({ name }));

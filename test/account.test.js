@@ -12,8 +12,10 @@ const home = fs.mkdtempSync(path.join(os.tmpdir(), "spotify-library-checker-"));
 process.env.HOME = home;
 process.env.USERPROFILE = home;
 assert.equal(os.homedir(), home);
-const { getSession, setSession } = await import("../config.js");
-const { createAccount } = await import("../account.js");
+const { getSession, removeConfig, setConfig, setSession } = await import(
+  "../lib/config.js"
+);
+const { createAccount } = await import("../lib/account.js");
 
 const configDir = path.join(home, ".spotify-library-checker");
 beforeEach(() => fs.rmSync(configDir, { recursive: true, force: true }));
@@ -27,20 +29,22 @@ const tokens = (name, refresh_token) => ({
 });
 
 // Create an account whose requests get these answers in order, or else fail. With
-// `null` the answer is empty.
+// `null` the answer is empty, and with a function it is what it returns.
 async function setUp(t, refreshToken, answers) {
   const requests = [];
   t.mock.method(timers, "setTimeout", async () => {});
   t.mock.method(globalThis, "fetch", async (url, { method, headers, body }) => {
     const form = body && Object.fromEntries(body);
     requests.push({ url, method, token: headers?.Authorization, form });
-    const answer = answers.shift();
+    const next = answers.shift();
+    const answer = typeof next === "function" ? await next() : next;
     if (answer === undefined) throw new TypeError("fetch failed");
     if (answer === null) return new Response("");
     const { status, body: content } = answer;
     return new Response(JSON.stringify(content), { status });
   });
 
+  await setConfig(credentials);
   if (refreshToken) await setSession({ clientId, refreshToken });
   return { account: createAccount(credentials), requests };
 }
@@ -109,6 +113,24 @@ test("renews the session once for all the requests", async (t) => {
     requests.map(({ token, form }) => token ?? form.refresh_token),
     ["first", "Bearer one", "second", "Bearer two", "Bearer two", "second", "Bearer three"]
   );
+});
+
+test("does not save the session if the user disconnects while it renews", async (t) => {
+  const renewed = tokens("one", "second");
+  const { account } = await setUp(t, "first", [
+    () => removeConfig().then(() => renewed),
+  ]);
+  await account.isAllowed();
+  assert.equal(await getSession(), null);
+  t.mock.restoreAll();
+
+  // Or if they use another app
+  const other = { ...credentials, clientId: "other-id" };
+  const { account: last } = await setUp(t, "first", [
+    () => setConfig(other).then(() => renewed),
+  ]);
+  await last.isAllowed();
+  assert.equal((await getSession()).refreshToken, "first");
 });
 
 test("asks about many songs in several requests", async (t) => {

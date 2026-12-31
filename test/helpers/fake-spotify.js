@@ -163,9 +163,9 @@ function createUser() {
   };
 }
 
-// Each search gets the answers listed for its words, in order. After those, or if
-// there are none, Spotify finds an artist with that exact name, but no albums or
-// songs. The songs of an album are listed as "Artist - Album", or else there is only
+// Each search gets the answers listed for its words, in order, which can be promises.
+// After those, or if there are none, Spotify finds an artist with that exact name, but
+// no albums or songs. The songs of an album are listed as "Artist - Album", or else there is only
 // "song". Each song that is asked by its id is what its id says, or else the answer
 // listed as "Artist - Song", and the answers listed as "tracks" are for all of them.
 export async function startFakeSpotify(t, answers = {}) {
@@ -173,6 +173,7 @@ export async function startFakeSpotify(t, answers = {}) {
   const albums = [];
   const tracks = [];
   const user = createUser();
+  let isDown = false;
 
   async function answer(request) {
     const { method, headers } = request;
@@ -226,7 +227,7 @@ export async function startFakeSpotify(t, answers = {}) {
         album: () => foundAlbums(),
         track: () => foundTracks(),
       };
-      const result = answers[query]?.shift() ?? defaults[type]();
+      const result = await (answers[query]?.shift() ?? defaults[type]());
       result.body[`${type}s`]?.items.splice(searchParams.get("limit") ?? 5);
       return result;
     }
@@ -235,7 +236,9 @@ export async function startFakeSpotify(t, answers = {}) {
   }
 
   const server = http.createServer(async (request, response) => {
-    const { status, headers, body } = await answer(request);
+    const { status, headers, body } = isDown
+      ? failed(500, "Something went wrong")
+      : await answer(request);
     response.writeHead(status, {
       "Content-Type": "application/json",
       ...headers,
@@ -243,8 +246,15 @@ export async function startFakeSpotify(t, answers = {}) {
     response.end(body && JSON.stringify(body));
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  t.after(() => server.close());
+  t.after(() => {
+    server.close();
+    // The ones that never get an answer
+    server.closeAllConnections();
+  });
 
   const url = `http://127.0.0.1:${server.address().port}`;
-  return { url, searches, albums, tracks, user };
+  const shutDown = () => {
+    isDown = true;
+  };
+  return { url, searches, albums, tracks, user, shutDown };
 }

@@ -2,8 +2,9 @@
 
 const LENGTH = 200;
 
-// MP3 that says who plays it and how many seconds it lasts
-export function createSong({ artist, seconds = LENGTH } = {}) {
+// MP3 that says who plays it and how many seconds it lasts, with a cover if it has a
+// `picture` of some type
+export function createSong({ artist, title, picture, seconds = LENGTH } = {}) {
   // First frame of an MPEG 1 Layer III file with 128 kbps and 44100 Hz
   const frame = Buffer.alloc(417);
   frame.writeUInt32BE(0xfffb9000);
@@ -12,16 +13,45 @@ export function createSong({ artist, seconds = LENGTH } = {}) {
   frame.writeUInt32BE(0b11, 40);
   frame.writeUInt32BE(Math.round((seconds * 44100) / 1152), 44);
   frame.writeUInt32BE(frame.length, 48);
-  if (!artist) return frame;
 
-  // ID3v2.4 tag with only the artist, in UTF-8
-  const text = Buffer.from(`\u0003${artist}`);
-  const tag = Buffer.alloc(20);
+  // ID3v2.4 tag, with its texts in UTF-8 and a front cover
+  const frames = Object.entries({
+    TPE1: artist && `\u0003${artist}`,
+    TIT2: title && `\u0003${title}`,
+    APIC: picture && `\u0003${picture.type}\0\u0003\0${picture.content}`,
+  })
+    .filter(([, content]) => content)
+    .map(([id, content]) => {
+      const header = Buffer.alloc(10);
+      header.write(id);
+      header.writeUInt8(Buffer.byteLength(content), 7);
+      return Buffer.concat([header, Buffer.from(content)]);
+    });
+  if (frames.length === 0) return frame;
+  const tag = Buffer.alloc(10);
   tag.write("ID3\u0004");
-  tag.writeUInt8(10 + text.length, 9);
-  tag.write("TPE1", 10);
-  tag.writeUInt8(text.length, 17);
-  return Buffer.concat([tag, text, frame]);
+  tag.writeUInt8(Buffer.concat(frames).length, 9);
+  return Buffer.concat([tag, ...frames, frame]);
+}
+
+// Silence that a browser can play, and that lasts the same as the songs
+export function createSilence() {
+  // WAV file with a channel of 8 bits
+  const rate = 8000;
+  const header = Buffer.alloc(44);
+  header.write("RIFF");
+  header.writeUInt32LE(36 + LENGTH * rate, 4);
+  header.write("WAVEfmt ", 8);
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20);
+  header.writeUInt16LE(1, 22);
+  header.writeUInt32LE(rate, 24);
+  header.writeUInt32LE(rate, 28);
+  header.writeUInt16LE(1, 32);
+  header.writeUInt16LE(8, 34);
+  header.write("data", 36);
+  header.writeUInt32LE(LENGTH * rate, 40);
+  return Buffer.concat([header, Buffer.alloc(LENGTH * rate, 0x80)]);
 }
 
 // Matroska video that lasts the same as the songs

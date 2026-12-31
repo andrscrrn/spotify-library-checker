@@ -42,8 +42,8 @@ test("configures, checks the library and moves to the trash what the user confir
   });
 
   assert.match(output, /Found 3 folders to process/);
-  assert.match(output, /Move "Muse" .*\(Spotify match: Muse - Absolution, /);
-  assert.match(output, /Move "Kid A" .*\(Spotify match: Radiohead - Kid A, /);
+  assert.match(output, /Spotify match: Muse - Absolution, .*\n.*\nMove "Muse" /);
+  assert.match(output, /Spotify match: Radiohead - Kid A, .*\n.*\nMove "Kid A" /);
   assert.deepEqual(fs.readdirSync(sandbox.music), ["Radiohead", "Unknown Band"]);
   assert.deepEqual(fs.readdirSync(path.join(sandbox.music, "Radiohead")), [
     "My Mixtape",
@@ -88,7 +88,7 @@ test("configures, checks, reviews and moves to the trash what the user marks", a
   });
   await check();
 
-  const { request, stop } = await sandbox.startReview({ spotify });
+  const { request, stop } = await sandbox.startPage({ spotify });
   const artists = (await request("/artists")).body;
   assert.deepEqual(
     artists.map(({ name }) => name),
@@ -104,10 +104,9 @@ test("configures, checks, reviews and moves to the trash what the user marks", a
 
   // Of the album that Spotify does not have complete, only a song
   assert.deepEqual(kidA.missing, ["My Demo.mp3"]);
-  for (const { id } of [absolution, kidA.songs[1], sigurRos]) {
-    const body = { decision: "delete" };
-    await request(`/decisions/${id}`, { method: "PUT", body });
-  }
+  const ids = [absolution, kidA.songs[1], sigurRos].map(({ id }) => id);
+  const body = { ids, decision: "delete" };
+  assert.equal((await request("/decisions", { method: "PUT", body })).status, 200);
   await stop();
 
   // Another check does not forget what the user decided

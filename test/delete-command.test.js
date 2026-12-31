@@ -6,9 +6,10 @@ import { createSandbox } from "./helpers/sandbox.js";
 
 const COMMAND = "spotify-checker-delete.js";
 
-// Create a sandbox whose report lists these folders
-function setUp(t, reported) {
+// Create a sandbox with these files, whose report lists these folders
+function setUp(t, reported, files = []) {
   const sandbox = createSandbox(t);
+  sandbox.addFiles(...files);
   sandbox.saveReports(reported, ["Someone Else"]);
   return sandbox;
 }
@@ -47,31 +48,45 @@ function setUpReview(t, reported, albums, decisions, songs) {
 }
 
 test("moves to the trash only the folders that the user confirms", async (t) => {
-  const sandbox = setUp(t, ["Yes", "No", "Enter", "Uppercase", "Word"]);
-  sandbox.addFolders("Enter", "Uppercase", "Word", "Unreported");
-  sandbox.addFiles("No/song.mp3", "Yes/song.mp3");
+  const others = ["Enter", "Uppercase", "Whole", "Words"];
+  const songs = ["No/song.mp3", "Yes/song.mp3"];
+  const sandbox = setUp(t, ["Yes", "No", ...others], songs);
+  sandbox.addFolders(...others, "Unreported");
 
   const { code, output } = await sandbox.run(COMMAND, {
-    answers: ["y", "n", "", "Y", "yes please"],
+    answers: ["y", "n", "", "Y", " yes ", "yes please"],
   });
 
   assert.equal(code, 0);
-  assert.match(output, /Found 5 folders to process/);
+  assert.match(output, /Found 6 folders to process/);
   assert.match(
     output,
-    /Move "Yes" to the trash \(Spotify match: Yes, Similarity: 100\.0%\)\? \[y\/N\]/
+    /1 of 6: .*Yes\nSpotify match: Yes, Similarity: 100\.0%\nhttps:.*\/artist\/Yes\nMove "Yes" to the trash\? \(q to stop\) \[y\/N\]/
   );
   assert.match(output, /✓ Moved to the trash: .*Yes\n/);
   assert.deepEqual(fs.readdirSync(sandbox.music).sort(), [
     "Enter",
     "No",
     "Unreported",
-    "Word",
+    "Words",
   ]);
-  assert.deepEqual(fs.readdirSync(sandbox.trash).sort(), ["Uppercase", "Yes"]);
+  const moved = fs.readdirSync(sandbox.trash).sort();
+  assert.deepEqual(moved, ["Uppercase", "Whole", "Yes"]);
   // With everything that they had
   assert.ok(fs.existsSync(path.join(sandbox.music, "No", "song.mp3")));
   assert.ok(fs.existsSync(path.join(sandbox.trash, "Yes", "song.mp3")));
+});
+
+test("leaves the rest where it is when the user has had enough", async (t) => {
+  for (const answer of ["q", " Q "]) {
+    const sandbox = setUp(t, ["A", "B", "C"]);
+    sandbox.addFolders("A", "B", "C");
+    const { code, output } = await sandbox.run(COMMAND, { answers: ["y", answer] });
+    assert.match(output, /Stopped\. The folders that are left stay where they are/);
+    assert.doesNotMatch(output, /Move "C"|complete/);
+    assert.deepEqual(fs.readdirSync(sandbox.music), ["B", "C"]);
+    assert.equal(code, 0);
+  }
 });
 
 test("uses every answer when another program sends them all at once", async (t) => {
@@ -132,9 +147,62 @@ test("skips folders that no longer exist and goes on", async (t) => {
   sandbox.addFolders("Radiohead");
 
   const { output } = await sandbox.run(COMMAND, { answers: ["y"] });
-  assert.match(output, /Skipping ".*Gone" - folder no longer exists/);
+  assert.match(output, /1 of 2: .*Gone\nSkipped, because this folder no longer exists/);
   assert.doesNotMatch(output, /Move "Gone"/);
   assert.deepEqual(fs.readdirSync(sandbox.music), []);
+});
+
+test("skips a folder with songs that the check did not find", async (t) => {
+  const songs = ["Muse/Absolution/a.mp3", "Radiohead/Kid A/b.mp3"];
+  const sandbox = setUp(t, ["Muse", "Radiohead"], songs);
+  sandbox.addFiles("Muse/Absolution/New.mp3", "Muse/Showbiz/Other.mp3");
+  sandbox.addFiles({ name: "Radiohead/Kid A/cover.jpg", content: "" });
+
+  const { code, output } = await sandbox.run(COMMAND, { answers: ["y", "y"] });
+  assert.match(output, /Skipped, because .* on Spotify: New\.mp3, Other\.mp3\n/);
+  assert.doesNotMatch(output, /Move "Muse"/);
+  assert.deepEqual(fs.readdirSync(sandbox.music), ["Muse"]);
+  assert.equal(code, 0);
+
+  // The lists of version 2.0 do not say the songs
+  fs.rmSync(path.join(sandbox.cwd, "song_matches.txt"));
+  const { output: older } = await sandbox.run(COMMAND, { answers: ["n"] });
+  assert.match(older, /Move "Muse"/);
+});
+
+test("does not take a song for a hidden file", async (t) => {
+  const sandbox = setUp(t, ["Muse", "Queen"], ["Muse/Absolution/a.mp3", "Queen/Jazz/b.mp3"]);
+  sandbox.addFiles("Muse/Absolution/...My Demo.mp3", "Muse/Absolution/...Video.mkv");
+  // Finder and other drives leave these
+  for (const name of ["Queen/.DS_Store", "Queen/Jazz/._b.mp3"]) {
+    sandbox.addFiles({ name, content: "" });
+  }
+  const { output } = await sandbox.run(COMMAND, { answers: ["y", "y"] });
+  assert.match(output, /Skipped, .* on Spotify: \.{3}My Demo\.mp3, \.{3}Video\.mkv\n/);
+  assert.deepEqual(fs.readdirSync(sandbox.music), ["Muse"]);
+});
+
+test("looks inside a folder again after the answer", async (t) => {
+  const songs = ["Adele/19/a.mp3", "Blur/13/b.mp3", "Muse/Absolution/c.mp3"];
+  const sandbox = setUp(t, ["Adele", "Blur", "Muse"], songs);
+  const { code, output } = await sandbox.run(COMMAND, {
+    answers: [
+      () => {
+        sandbox.addFiles("Adele/21/New.mp3");
+        return "y";
+      },
+      () => {
+        fs.rmSync(path.join(sandbox.music, "Blur"), { recursive: true });
+        return "y";
+      },
+      "y",
+    ],
+  });
+  assert.match(output, /Move "Adele" .*\n?.*Skipped, because .* on Spotify: New\.mp3\n/);
+  assert.match(output, /Move "Blur" .*\n?.*Skipped, because this folder no longer exists\n/);
+  assert.deepEqual(fs.readdirSync(sandbox.music), ["Adele"]);
+  assert.deepEqual(fs.readdirSync(sandbox.trash), ["Muse"]);
+  assert.equal(code, 0);
 });
 
 test(
@@ -145,19 +213,24 @@ test(
       "Permissions do not stop this user",
   },
   async (t) => {
-    const sandbox = setUp(t, ["Protected", "Radiohead"]);
+    const songs = ["Private/song.mp3", "Protected/song.mp3"];
+    const sandbox = setUp(t, ["Private", "Protected", "Radiohead"], songs);
     sandbox.addFolders("Radiohead");
-    sandbox.addFiles("Protected/song.mp3");
-    const folder = path.join(sandbox.music, "Protected");
+    const [hidden, folder] = ["Private", "Protected"].map((name) =>
+      path.join(sandbox.music, name)
+    );
 
+    // Nobody can see what is inside one, and the other one can only be read
+    fs.chmodSync(hidden, 0o000);
     fs.chmodSync(folder, 0o500);
     const { code, output } = await sandbox.run(COMMAND, {
       answers: ["y", "y"],
     });
-    fs.chmodSync(folder, 0o700);
+    for (const name of [hidden, folder]) fs.chmodSync(name, 0o700);
 
+    assert.match(output, /Private\nSkipped, because this folder cannot be read\n/);
     assert.match(output, /Error moving .*Protected: EACCES/);
-    assert.deepEqual(fs.readdirSync(sandbox.music), ["Protected"]);
+    assert.deepEqual(fs.readdirSync(sandbox.music), ["Private", "Protected"]);
     assert.deepEqual(fs.readdirSync(folder), ["song.mp3"]);
     assert.equal(code, 1);
   }
@@ -166,7 +239,7 @@ test(
 test("has nothing to delete when no artist matched", async (t) => {
   const { output } = await setUp(t, []).run(COMMAND);
   assert.match(output, /Found 0 folders to process/);
-  assert.doesNotMatch(output, /Skipping/);
+  assert.doesNotMatch(output, /Skipped/);
 });
 
 test("after a review only moves the albums that the user marked", async (t) => {
@@ -285,9 +358,9 @@ test("after a review only moves the songs that the user marked", async (t) => {
     fs.readdirSync(path.join(run.music, "Muse", "Absolution")).sort(),
     ["Demo.mp3", "b.mp3", "c.mp3"]
   );
+  // The old one of the whole album goes, because now it is song by song
   assert.deepEqual(run.readDecided(), [
     `${b}\tkeep`,
-    "Muse/Absolution\tdelete",
     "Muse/Absolution/Demo.mp3\tdelete",
   ]);
 
@@ -319,26 +392,51 @@ test("after a review does not move an album with a song that was not compared", 
 test("does not move an artist folder with anything that was not marked", async (t) => {
   const run = setUpReview(
     t,
-    ["Adele", "Muse", "Oasis/Hits", "Radiohead"],
-    ["Adele/19", "Muse/Absolution", "Oasis/Hits", "Radiohead/Kid A"],
+    ["Adele", "Blur/13", "Muse", "Oasis/Hits", "Radiohead"],
+    ["Adele/19", "Blur/13", "Muse/Absolution", "Oasis/Hits", "Radiohead/Kid A"],
     {
       Adele: "delete",
       "Adele/19": "delete",
+      "Blur/13": "delete",
       "Muse/Absolution": "delete",
       "Oasis/Hits": "delete",
       // From when there was no album inside
       Radiohead: "delete",
     }
   );
-  run.addFiles("Adele/loose.mp3", "Oasis/.Demos/song.mp3");
+  run.addFiles("Adele/loose.mp3", "Blur/...Loose.mp3", "Oasis/.Demos/song.mp3");
   run.addFiles({ name: "Muse/.DS_Store", content: "" });
 
   const { output } = await run.run(COMMAND, { answers: ["y"] });
-  assert.match(output, /Move 3 folders/);
-  assert.deepEqual(fs.readdirSync(run.trash).sort(), ["19", "Hits", "Muse"]);
+  assert.match(output, /Move 4 folders/);
+  assert.deepEqual(fs.readdirSync(run.trash).sort(), ["13", "19", "Hits", "Muse"]);
   assert.deepEqual(fs.readdirSync(path.join(run.music, "Adele")), ["loose.mp3"]);
+  assert.deepEqual(fs.readdirSync(path.join(run.music, "Blur")), ["...Loose.mp3"]);
   assert.deepEqual(run.listAlbums(), ["Oasis/.Demos", "Radiohead/Kid A"]);
 });
+
+test(
+  "does not move an artist folder if nobody knows what else is inside",
+  {
+    skip:
+      (process.platform === "win32" || process.getuid() === 0) &&
+      "Permissions do not stop this user",
+  },
+  async (t) => {
+    const albums = ["Muse/Absolution", "Muse/Showbiz"];
+    const decisions = { "Muse/Absolution": "delete" };
+    const run = setUpReview(t, ["Muse/Absolution"], albums, decisions);
+    const artist = path.join(run.music, "Muse");
+    // The user can use what is inside, but not see it
+    fs.chmodSync(artist, 0o300);
+    const { code, output } = await run.run(COMMAND, { answers: ["y"] });
+    fs.chmodSync(artist, 0o700);
+    assert.match(output, /✓ Moved to the trash: .*Absolution\n/);
+    assert.deepEqual(fs.readdirSync(run.trash), ["Absolution"]);
+    assert.deepEqual(run.listAlbums(), ["Muse/Showbiz"]);
+    assert.equal(code, 0);
+  }
+);
 
 test("never moves the music folder, even if the user marks everything", async (t) => {
   // Artists without albums
@@ -356,7 +454,7 @@ test("never moves the music folder, even if the user marks everything", async (t
 test("after a review moves nothing without a yes", async (t) => {
   const decisions = { "Muse/Absolution": "delete" };
   const run = setUpReview(t, ["Muse"], ["Muse/Absolution"], decisions);
-  for (const answer of ["", "n", "yes"]) {
+  for (const answer of ["", "n", "yes please"]) {
     const { code, output } = await run.run(COMMAND, { answers: [answer] });
     assert.match(output, /Move 1 folder to the trash\? \[y\/N\]/);
     assert.match(output, /Nothing was moved/);
@@ -369,6 +467,42 @@ test("after a review moves nothing without a yes", async (t) => {
   assert.equal(ended.code, 1);
   assert.deepEqual(run.listAlbums(), ["Muse/Absolution"]);
   assert.deepEqual(run.readDecided(), ["Muse/Absolution\tdelete"]);
+});
+
+test("after a review moves nothing if something changes before the yes", async (t) => {
+  const albums = ["Muse/Absolution", "Radiohead/Kid A"];
+  const marks = Object.fromEntries(albums.map((album) => [album, "delete"]));
+  for (const [change, decided] of [
+    // The page is open too, and the user changes their mind there
+    [
+      ({ cwd, music }) => {
+        const [muse, radiohead] = albums.map((album) => path.join(music, album));
+        const lines = `${muse}\tkeep\n${radiohead}\tdelete\n`;
+        fs.writeFileSync(path.join(cwd, "review.txt"), lines);
+      },
+      ["Muse/Absolution\tkeep", "Radiohead/Kid A\tdelete"],
+    ],
+    // Something else arrives in one of the folders
+    [({ addFiles }) => addFiles("Muse/Absolution/New.mp3")],
+    [({ addFiles }) => addFiles("Muse/Demos/New.mp3")],
+  ]) {
+    const run = setUpReview(t, ["Muse", "Radiohead"], albums, marks);
+    const { code, output } = await run.run(COMMAND, {
+      answers: [
+        () => {
+          change(run);
+          return "y";
+        },
+      ],
+    });
+    assert.match(output, /Nothing was moved, because what you marked has changed/);
+    assert.doesNotMatch(output, /complete/);
+    assert.equal(code, 1);
+    assert.deepEqual(fs.readdirSync(run.trash), []);
+    assert.deepEqual(run.listAlbums(), albums);
+    const all = albums.map((album) => `${album}\tdelete`);
+    assert.deepEqual(run.readDecided(), decided ?? all);
+  }
 });
 
 test("after a review moves nothing if the user marked nothing", async (t) => {

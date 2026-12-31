@@ -17,7 +17,8 @@ export const PROJECT_DIR = path.join(import.meta.dirname, "..", "..");
 const REDIRECT_FETCH = new URL("./redirect-fetch.js", import.meta.url).href;
 const FAKE_SYSTEM = new URL("./fake-system.js", import.meta.url).href;
 const FAKE_TERMINAL = new URL("./fake-terminal.js", import.meta.url).href;
-const PROMPT = /(Client ID: |Client Secret: |\[y\/N\] )$/;
+// The end of any question
+const PROMPT = /(?:: |\[(?:y\/N|Y\/n)\] )$/;
 
 export function createSandbox(t) {
   // The temporary folder of macOS is a link, and the reports have real paths
@@ -45,8 +46,27 @@ export function createSandbox(t) {
     }
   }
 
+  // Line of spotify_matches.txt for a folder and what was found for it: an "Artist" or
+  // an "Artist - Album"
+  function matchLine(folder, name = folder, similarity = "100.0%", url) {
+    url ??= name.includes(" - ") ? albumUrl(name) : artistUrl(name);
+    return `${path.join(music, folder)}\t${name}\t${url}\t${similarity}\n`;
+  }
+
+  // Line of song_matches.txt for a song and what was found for it: the same one, or
+  // else an "Artist - Song"
+  function songLine(file, name, similarity = "100.0%", url) {
+    const [artist] = file.split("/");
+    const title = path.parse(file).name.replace(/^\d+ /, "");
+    name ??= `${artist} - ${title}`;
+    url ??= songUrl(name);
+    return `${path.join(music, file)}\t${name}\t${url}\t${similarity}\n`;
+  }
+
   // Start a command without waiting for its end
-  function start(command, { args = [], terminal, spotify, from = PROJECT_DIR }) {
+  function start(command, options) {
+    const { args = [], terminal, spotify, choice, from = PROJECT_DIR } = options;
+    const { timeout = 10_000 } = options;
     const preloads = [REDIRECT_FETCH, FAKE_SYSTEM];
     if (terminal) preloads.push(FAKE_TERMINAL);
 
@@ -65,20 +85,25 @@ export function createSandbox(t) {
           USERPROFILE: home,
           FAKE_SPOTIFY_URL: spotify?.url,
           FAKE_TRASH: trash,
+          // The folder that the user chooses in the window of the system
+          ...(choice && { FAKE_CHOICE: choice }),
         },
-        timeout: 10_000,
+        timeout,
       }
     );
   }
 
   return {
     root,
+    home,
     cwd,
     music,
     trash,
     configFile,
 
     addFiles,
+    matchLine,
+    songLine,
 
     // Add folders, each one as "Artist", which is empty, or as "Artist/Album", which
     // has a song
@@ -90,25 +115,8 @@ export function createSandbox(t) {
     },
 
     saveConfig(content) {
-      fs.mkdirSync(path.dirname(configFile));
+      fs.mkdirSync(path.dirname(configFile), { recursive: true });
       fs.writeFileSync(configFile, content);
-    },
-
-    // Line of spotify_matches.txt for a folder and what was found for it: an
-    // "Artist" or an "Artist - Album"
-    matchLine(folder, name = folder, similarity = "100.0%", url) {
-      url ??= name.includes(" - ") ? albumUrl(name) : artistUrl(name);
-      return `${path.join(music, folder)}\t${name}\t${url}\t${similarity}\n`;
-    },
-
-    // Line of song_matches.txt for a song and what was found for it: the same one, or
-    // else an "Artist - Song"
-    songLine(file, name, similarity = "100.0%", url) {
-      const [artist] = file.split("/");
-      const title = path.parse(file).name.replace(/^\d+ /, "");
-      name ??= `${artist} - ${title}`;
-      url ??= songUrl(name);
-      return `${path.join(music, file)}\t${name}\t${url}\t${similarity}\n`;
     },
 
     // Write the reports as the check does: the folders with everything on Spotify, whose
@@ -123,10 +131,10 @@ export function createSandbox(t) {
             .map((name) => `${folder}/${name.replaceAll(path.sep, "/")}`)
         );
       const lines = {
-        "spotify_matches.txt": matches.map((folder) => this.matchLine(folder)),
+        "spotify_matches.txt": matches.map((folder) => matchLine(folder)),
         "no_matches.txt": noMatches.map((name) => `${path.join(music, name)}\n`),
         "song_matches.txt": [...matched, ...songs].map((file) =>
-          this.songLine(file)
+          songLine(file)
         ),
       };
       for (const [name, content] of Object.entries(lines)) {
@@ -134,14 +142,17 @@ export function createSandbox(t) {
       }
     },
 
+    // Get what a list has, or null if there is none
     readReport(name) {
-      return fs.readFileSync(path.join(cwd, name), "utf-8");
+      const file = path.join(cwd, name);
+      return fs.existsSync(file) ? fs.readFileSync(file, "utf-8") : null;
     },
 
-    // Start the review, which ends with the test or with `stop`. Use `request` to ask
-    // for what the page uses, and `output` to get what it has printed until then.
-    async startReview(options = {}) {
-      const child = start("review.js", options);
+    // Start the page, which ends with the test or with `stop`. Use `request` to ask for
+    // what the page uses, and `output` to get what it has printed until then.
+    async startPage(options = {}) {
+      const child = start("index.js", { timeout: 60_000, ...options });
+      if (options.input) child.stdin.end(options.input);
       const closed = once(child, "close");
       const stop = () => {
         child.kill();
@@ -158,7 +169,7 @@ export function createSandbox(t) {
             if (opened) resolve(opened);
           });
         }
-        closed.then(() => reject(new Error(`The review ended:\n${output}`)));
+        closed.then(() => reject(new Error(`The page ended:\n${output}`)));
       });
 
       async function request(target, { method = "GET", headers, body } = {}) {
@@ -187,30 +198,48 @@ export function createSandbox(t) {
     },
 
     // Run a command and return its exit code and everything it printed. Each
-    // question gets the next answer, and the input closes when none are left.
-    // Use `input` instead of `answers` to send everything at once, and
-    // `terminal` to get what a person would see while typing.
+    // question gets the next answer, and the input closes when none are left. An answer can
+    // be a function that returns it, to do something while the question waits.
+    // Use `input` instead of `answers` to send everything at once, `terminal` to
+    // get what a person would see while typing, and `stopAt` or `typeAt` to send Ctrl+C
+    // or an answer that nobody asked for when it prints something.
     run(command, options = {}) {
-      const { answers = [], input } = options;
+      const { answers = [], input, stopAt, typeAt: [typeAt, typed] = [] } = options;
       const child = start(command, options);
       if (input) child.stdin.end(input);
 
       const pending = [...answers];
+      let stopping = null;
+      let isTyped = false;
       let output = "";
       let answered = 0;
       for (const stream of [child.stdout, child.stderr]) {
         stream.setEncoding("utf-8").on("data", (text) => {
           output += text;
+          if (!stopping && stopAt?.test(output)) {
+            // With npx each Ctrl+C comes twice, at any moment, and the user can press it
+            // again if the command does not end
+            stopping = setInterval(() => child.kill("SIGINT"), 1);
+          }
+          if (!isTyped && typeAt?.test(output)) {
+            isTyped = true;
+            child.stdin.write(typed);
+          }
           const unanswered = output.slice(answered);
           if (!PROMPT.test(stripVTControlCharacters(unanswered))) return;
           answered = output.length;
-          if (pending.length > 0) child.stdin.write(`${pending.shift()}\n`);
-          else child.stdin.end();
+          if (pending.length === 0) {
+            child.stdin.end();
+            return;
+          }
+          const answer = pending.shift();
+          child.stdin.write(`${typeof answer === "function" ? answer() : answer}\n`);
         });
       }
 
       return new Promise((resolve, reject) => {
         child.on("close", (code, signal) => {
+          clearInterval(stopping);
           output = stripVTControlCharacters(output);
           // The timeout ends the command with this signal
           if (signal === "SIGTERM") {

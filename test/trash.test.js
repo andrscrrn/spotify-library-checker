@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import childProcess from "child_process";
 import os from "os";
 import path from "path";
-import { moveToTrash } from "../trash.js";
+import { moveToTrash } from "../lib/trash.js";
 
 // Nothing in the name of a folder can be taken as an option or as code
 const folder = `/music/-e "$(whoami)" 'Sigur Rós'; exit`;

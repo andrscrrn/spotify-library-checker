@@ -1,44 +1,31 @@
 #!/usr/bin/env node
 
-import { setConfig } from "./config.js";
-import { createPrompt } from "./prompt.js";
+import { runCommand } from "./lib/command.js";
+import { askCredentials } from "./lib/credentials.js";
+import { createPrompt } from "./lib/prompt.js";
 
-async function main() {
-  const prompt = createPrompt({ hidden: true });
+const HELP = `Connects spotify-library-checker to Spotify, or to another account.
 
-  console.log("\nSpotify Library Checker - Configuration\n");
-  console.log("Please enter your Spotify API credentials.");
-  console.log(
-    "You can get these from https://developer.spotify.com/dashboard\n"
-  );
+It asks for the Client ID and the Client secret of an app that you create at
+https://developer.spotify.com/dashboard, and tells you how. They stay on this computer, in
+~/.spotify-library-checker/config.json.
 
+Usage:
+  spotify-library-checker-configure
+
+Options:
+  -h, --help      Show this help
+  -v, --version   Show the version`;
+
+runCommand("spotify-library-checker-configure", { help: HELP }, async () => {
+  const prompt = createPrompt();
   try {
-    // Copied credentials can bring spaces along
-    const clientId = (await prompt.ask("Client ID: ")).trim();
-    const clientSecret = (await prompt.ask("Client Secret: ")).trim();
-
-    if (!clientId || !clientSecret) {
-      console.error("\nError: Both Client ID and Client Secret are required.");
-      process.exit(1);
-    }
-
-    const success = await setConfig(clientId, clientSecret);
-
-    if (success) {
-      console.log("\nConfiguration saved successfully!");
-      console.log(
-        `Configuration file created at: ~/.spotify-library-checker/config.json`
-      );
-    } else {
-      console.error("\nFailed to save configuration.");
-      process.exit(1);
-    }
-  } catch (error) {
-    console.error("\nAn error occurred:", error.message);
-    process.exit(1);
+    console.log("\nSpotify Library Checker - Configuration\n");
+    await askCredentials(prompt);
+    console.log(
+      "Configuration file created at: ~/.spotify-library-checker/config.json"
+    );
   } finally {
     prompt.close();
   }
-}
-
-main();
+});

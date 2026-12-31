@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import timers from "timers/promises";
-import { createSpotifyClient } from "../spotify.js";
+import { createSpotifyClient } from "../lib/spotify.js";
 import {
   credentials,
   failed,

@@ -4,7 +4,7 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
-import { getConfig } from "../config.js";
+import { getConfig } from "../lib/config.js";
 import {
   compareSongs,
   findAlbums,
@@ -12,8 +12,8 @@ import {
   findSong,
   getAlbumQuery,
   getSongQuery,
-} from "../matching.js";
-import { createSpotifyClient } from "../spotify.js";
+} from "../lib/matching.js";
+import { createSpotifyClient } from "../lib/spotify.js";
 
 const config = await getConfig();
 const options = { skip: !config && "Run 'node configure.js' first" };

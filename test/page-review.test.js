@@ -10,9 +10,7 @@ import {
   withFields,
 } from "./helpers/fake-spotify.js";
 import { createSandbox } from "./helpers/sandbox.js";
-import { getId } from "../library.js";
-
-const COMMAND = "review.js";
+import { getId } from "../lib/library.js";
 
 // Create a sandbox with these songs, whose reports have these folders, and also these
 // songs of other ones. There is always another artist, as in any library.
@@ -22,14 +20,18 @@ function setUp(t, files, reported, songs) {
   sandbox.addFiles(...files);
   sandbox.saveReports(reported, ["Someone Else"], songs);
 
-  // Get the address of an album, a song, or the decision about one of them
-  const getAddress = (type) => (name) =>
-    `/${type}/${getId(path.join(sandbox.music, name))}`;
+  const id = (name) => getId(path.join(sandbox.music, name));
   return {
     ...sandbox,
-    album: getAddress("albums"),
-    song: getAddress("songs"),
-    decision: getAddress("decisions"),
+    id,
+    // Their addresses
+    album: (name) => `/albums/${id(name)}`,
+    song: (name) => `/songs/${id(name)}`,
+    // The request that saves the same decision about some albums and songs
+    decide: (decision, ...names) => [
+      "/decisions",
+      { method: "PUT", body: { ids: names.map(id), decision } },
+    ],
   };
 }
 
@@ -62,9 +64,9 @@ test("opens a page with the albums of each artist", async (t) => {
   );
   // The check did not see this one, although it did see the rest of the artist
   sandbox.addFiles("Muse/New Album/song.mp3");
-  const { url, output, request } = await sandbox.startReview();
+  const { url, output, request } = await sandbox.startPage();
   assert.match(url, /^http:\/\/127\.0\.0\.1:\d+$/);
-  assert.match(output, new RegExp(`^Review your 7 albums at ${url}$`, "m"));
+  assert.match(output, new RegExp(`^Your page is open at ${url}$`, "m"));
 
   const { status, body } = await request("/artists");
   assert.equal(status, 200);
@@ -77,9 +79,10 @@ test("opens a page with the albums of each artist", async (t) => {
     ...describe(folder, name),
     artist: folder.split("/")[0],
     isComplete: missing.length === 0,
-    songs: files.map((file) =>
-      describe(`${folder}/${file}`, path.basename(file))
-    ),
+    songs: files.map((file) => ({
+      ...describe(`${folder}/${file}`, path.basename(file)),
+      size: 417,
+    })),
     missing,
   });
   assert.deepEqual(body, [
@@ -145,7 +148,7 @@ test("only needs the lists of what Spotify has", async (t) => {
   const songs = ["Björk/Post/Isobel.mp3", "Muse/Hysteria.mp3"];
   const sandbox = setUp(t, [...songs, "Muse/Demo.mp3"], [], songs);
   fs.rmSync(path.join(sandbox.cwd, "no_matches.txt"));
-  const { request } = await sandbox.startReview();
+  const { request } = await sandbox.startPage();
   const artists = (await request("/artists")).body;
   assert.deepEqual(
     artists.map(({ name, albums }) => [name, albums.map(({ name }) => name)]),
@@ -162,7 +165,7 @@ test(
   async (t) => {
     const accented = "Sigur Rós".normalize("NFD");
     const sandbox = setUp(t, [`${accented}/A:B/C:D.mp3`], [accented]);
-    const { request } = await sandbox.startReview();
+    const { request } = await sandbox.startPage();
     const [{ name, albums }] = (await request("/artists")).body;
     assert.equal(name, "Sigur Rós");
     assert.equal(albums[0].name, "A/B");
@@ -191,7 +194,7 @@ test("shows the song that Spotify has for each file", async (t) => {
     "Muse - Damaged": [foundTracks()],
   });
   const { album } = sandbox;
-  const { request } = await sandbox.startReview({ spotify });
+  const { request } = await sandbox.startPage({ spotify });
   // It does not ask for anything until the user opens an album
   await request("/artists");
   assert.deepEqual(spotify.tracks, []);
@@ -258,7 +261,7 @@ test("asks for an album again if Spotify failed", async (t) => {
   const spotify = await startFakeSpotify(t, {
     tracks: [failed(400, "Something went wrong")],
   });
-  const { request } = await sandbox.startReview({ spotify });
+  const { request } = await sandbox.startPage({ spotify });
 
   const album = sandbox.album("Muse/Absolution");
   const error = await request(album);
@@ -281,7 +284,7 @@ test("plays the songs from any moment, and no other file", async (t) => {
     ],
     ["Muse"]
   );
-  const { request } = await sandbox.startReview();
+  const { request } = await sandbox.startPage();
   const [first, ...others] = ["1.mp3", "2.M4A", "3.wma"].map((name) =>
     sandbox.song(`Muse/Absolution/${name}`)
   );
@@ -304,6 +307,8 @@ test("plays the songs from any moment, and no other file", async (t) => {
     assert.equal(answer.headers["content-range"], contentRange, range);
     assert.equal(answer.headers["content-length"], String(body.length), range);
     assert.equal(answer.headers["accept-ranges"], "bytes");
+    // Another website cannot play it
+    assert.equal(answer.headers["cross-origin-resource-policy"], "same-origin");
   }
   const late = await request(first, { headers: { Range: "bytes=10-" } });
   assert.equal(late.status, 416);
@@ -322,7 +327,10 @@ test("plays the songs from any moment, and no other file", async (t) => {
     "/songs/0",
     "/songs/..%2f..%2fspotify_matches.txt",
     "/../package.json",
-    "/review.js",
+    "/package.json",
+    "/index.html",
+    "/page/page.js",
+    "/lib/page.js",
     "/albums/0",
   ]) {
     assert.equal((await request(target)).status, 404, target);
@@ -339,52 +347,55 @@ test("saves what the user decides about each album", async (t) => {
     ["Muse", "Radiohead"]
   );
   const line = (folder, decision) =>
-    `${path.join(sandbox.music, folder)}\t${decision}\n`;
-  const { request, stop } = await sandbox.startReview();
-  const decide = (album, decision) =>
-    request(sandbox.decision(album), { method: "PUT", body: { decision } });
+    `${path.join(sandbox.music, folder)}\t${decision}`;
+  const readDecided = () => sandbox.readReport("review.txt").trimEnd().split("\n");
+  const { request, stop } = await sandbox.startPage();
+  const decide = (...args) => request(...sandbox.decide(...args));
 
-  // Several at the same time
+  // Several at the same time, in any order
   const answers = await Promise.all([
-    decide("Muse/Absolution", "delete"),
-    decide("Muse/Showbiz", "delete"),
-    decide("Radiohead/Kid A", "keep"),
+    decide("delete", "Muse/Absolution"),
+    decide("delete", "Muse/Showbiz"),
+    decide("keep", "Radiohead/Kid A"),
   ]);
   assert.deepEqual(
     answers.map(({ status }) => status),
     [200, 200, 200]
   );
-  assert.equal(
-    sandbox.readReport("review.txt"),
-    line("Muse/Absolution", "delete") +
-      line("Muse/Showbiz", "delete") +
-      line("Radiohead/Kid A", "keep")
-  );
+  assert.deepEqual(readDecided().sort(), [
+    line("Muse/Absolution", "delete"),
+    line("Muse/Showbiz", "delete"),
+    line("Radiohead/Kid A", "keep"),
+  ]);
 
   // The user can change it, or undo it
-  await decide("Muse/Absolution", "keep");
-  await decide("Muse/Showbiz", null);
-  const saved =
-    line("Muse/Absolution", "keep") + line("Radiohead/Kid A", "keep");
-  assert.equal(sandbox.readReport("review.txt"), saved);
+  await decide("keep", "Muse/Absolution", "Muse/Showbiz");
+  await decide(null, "Muse/Showbiz");
+  const saved = [line("Muse/Absolution", "keep"), line("Radiohead/Kid A", "keep")];
+  assert.deepEqual(readDecided().sort(), saved);
 
-  for (const [album, decision, status] of [
-    ["Muse/Absolution", "burn", 400],
-    ["Muse/Absolution", undefined, 400],
-    ["Muse", "delete", 404],
-    ["Muse/Absolution/a.mp3", "delete", 404],
+  for (const [status, ...args] of [
+    [400, "burn", "Muse/Absolution"],
+    [400, undefined, "Muse/Absolution"],
+    [400, "delete"],
+    [404, "delete", "Muse"],
+    [404, "delete", "Muse/Absolution/a.mp3"],
+    // All of them or none
+    [404, "delete", "Muse/Absolution", "Muse"],
   ]) {
-    assert.equal((await decide(album, decision)).status, status);
+    assert.equal((await decide(...args)).status, status, args.join());
   }
-  assert.equal(sandbox.readReport("review.txt"), saved);
+  const body = { ids: sandbox.id("Muse/Absolution"), decision: "delete" };
+  assert.equal((await request("/decisions", { method: "PUT", body })).status, 400);
+  assert.deepEqual(readDecided().sort(), saved);
 
   // And go on another day. Only the exact words count.
   await stop();
   fs.appendFileSync(
     path.join(sandbox.cwd, "review.txt"),
-    line("Muse/Showbiz", "Delete")
+    `${line("Muse/Showbiz", "Delete")}\n`
   );
-  const again = await sandbox.startReview();
+  const again = await sandbox.startPage();
   const artists = (await again.request("/artists")).body;
   assert.deepEqual(
     artists.flatMap(({ albums }) => albums.map(({ decision }) => decision)),
@@ -411,16 +422,12 @@ test("saves what the user decides about each song if Spotify lacks others", asyn
   // The check did not compare this one, although it is in a complete album
   sandbox.addFiles("Muse/Showbiz/New.mp3");
 
-  const { request, stop } = await sandbox.startReview();
-  const decide = async (file, decision) => {
-    const body = { decision };
-    return (await request(sandbox.decision(file), { method: "PUT", body })).status;
-  };
-  assert.equal(await decide("Muse/Absolution/a.mp3", "delete"), 200);
-  assert.equal(await decide("Muse/Absolution/b.mp3", "delete"), 200);
-  assert.equal(await decide("Muse/Absolution/b.mp3", "keep"), 200);
-  assert.equal(await decide("Muse/Showbiz/c.mp3", "delete"), 200);
-  assert.equal(await decide("Muse/Showbiz/c.mp3", null), 200);
+  const { request, stop } = await sandbox.startPage();
+  const decide = async (...args) => (await request(...sandbox.decide(...args))).status;
+  assert.equal(await decide("delete", ...found), 200);
+  assert.equal(await decide("keep", found[1]), 200);
+  assert.equal(await decide("delete", "Muse/Showbiz/c.mp3"), 200);
+  assert.equal(await decide(null, "Muse/Showbiz/c.mp3"), 200);
 
   // Neither the whole album nor what Spotify lacks
   for (const file of [
@@ -429,7 +436,7 @@ test("saves what the user decides about each song if Spotify lacks others", asyn
     "Muse/Showbiz",
     "Muse/Showbiz/New.mp3",
   ]) {
-    assert.equal(await decide(file, "delete"), 404, file);
+    assert.equal(await decide("delete", file), 404, file);
   }
   assert.equal(
     sandbox.readReport("review.txt"),
@@ -438,7 +445,7 @@ test("saves what the user decides about each song if Spotify lacks others", asyn
   );
 
   await stop();
-  const again = await sandbox.startReview();
+  const again = await sandbox.startPage();
   const [{ albums }] = (await again.request("/artists")).body;
   assert.deepEqual(
     albums.map(({ name, isComplete, songs, missing }) => [
@@ -454,21 +461,172 @@ test("saves what the user decides about each song if Spotify lacks others", asyn
   );
 });
 
+test("does not bring back an old decision when an album changes", async (t) => {
+  const [song, other] = ["a", "b"].map((name) => `Muse/Absolution/${name}.mp3`);
+  const { saveReports, startPage, decide } = setUp(t, [song, other], ["Muse"]);
+  const { request } = await startPage();
+  // What another check can find: all the songs of the album, or only one
+  const findAll = () => saveReports(["Muse"], ["Someone Else"]);
+  const findSome = () => saveReports([], ["Muse", "Someone Else"], [song]);
+  const getDecision = async () => {
+    const [{ albums }] = (await request("/artists")).body;
+    const [{ isComplete, decision, songs }] = albums;
+    return isComplete ? decision : songs[0].decision;
+  };
+
+  await request(...decide("delete", "Muse/Absolution"));
+  findSome();
+  // Nobody decided about this song
+  assert.equal(await getDecision(), null);
+  await request(...decide("keep", song));
+  findAll();
+  // And it would take the song that the user keeps
+  assert.equal(await getDecision(), null);
+
+  // The other way around
+  findSome();
+  assert.equal(await getDecision(), "keep");
+  await request(...decide("delete", song));
+  findAll();
+  assert.equal(await getDecision(), null);
+  await request(...decide("keep", "Muse/Absolution"));
+  findSome();
+  assert.equal(await getDecision(), null);
+});
+
+test("does not repeat the songs without an album", async (t) => {
+  const files = ["Adele/Hello.mp3", "Muse/Absolution/a.mp3"];
+  const sandbox = setUp(t, files, ["Adele", "Muse"]);
+  const { request } = await sandbox.startPage();
+  const getAdele = async () => {
+    const [{ name, albums }] = (await request("/artists")).body;
+    assert.equal(name, "Adele");
+    return albums.map(({ name, isComplete, songs }) => [
+      name,
+      isComplete,
+      ...songs.map(({ name }) => name),
+    ]);
+  };
+
+  // The user can start to put them in albums after the check
+  fs.mkdirSync(path.join(sandbox.music, "Adele", "25"));
+  assert.deepEqual(await getAdele(), [[null, true, "Hello.mp3"]]);
+  sandbox.addFiles("Adele/25/River Lea.mp3");
+  assert.deepEqual(await getAdele(), [[null, false, "Hello.mp3"]]);
+});
+
+test("does not offer the songs that are links to nothing", async (t) => {
+  const { root, music, ...sandbox } = setUp(
+    t,
+    ["Muse/Absolution/a.mp3", "Muse/Absolution/Demo.mp3", "Other/Drive/b.mp3"],
+    [],
+    ["Muse/Absolution/a.mp3", "Muse/Absolution/b.mp3"]
+  );
+  const drive = path.join(root, "drive");
+  fs.renameSync(path.join(music, "Other"), drive);
+  const album = path.join(music, "Muse", "Absolution");
+  fs.symlinkSync(path.join(drive, "Drive", "b.mp3"), path.join(album, "b.mp3"));
+  const { request } = await sandbox.startPage();
+  const read = async () => {
+    const artists = (await request("/artists")).body;
+    const albums = artists.flatMap(({ albums }) => albums);
+    const { lastCheck } = (await request("/state")).body;
+    const { summary, hasAlbums, undecided } = lastCheck;
+    assert.equal(hasAlbums, albums.length > 0);
+    return [summary, undecided, ...albums.map(({ songs }) => songs.map(({ name }) => name))];
+  };
+  const some = "Spotify has some of the songs of 1 album.";
+  assert.deepEqual(await read(), [some, 2, ["a.mp3", "b.mp3"]]);
+
+  // The drive is not connected
+  fs.renameSync(drive, `${drive} 2`);
+  assert.deepEqual(await read(), [some, 1, ["a.mp3"]]);
+  fs.rmSync(path.join(album, "a.mp3"));
+  assert.deepEqual(await read(), ["The songs that Spotify has are not there anymore.", 0]);
+});
+
+test("goes on if there are no lists for what the page asks", async (t) => {
+  const { cwd, saveReports, startPage, ...sandbox } = setUp(
+    t,
+    ["Muse/Absolution/a.mp3"],
+    ["Muse"]
+  );
+  fs.rmSync(path.join(cwd, "spotify_matches.txt"));
+  const { request } = await startPage();
+  const decide = sandbox.decide("delete", "Muse/Absolution");
+  for (const [target, options] of [
+    decide,
+    [sandbox.album("Muse/Absolution")],
+    [sandbox.song("Muse/Absolution/a.mp3")],
+    ["/trash", { method: "POST", body: { ids: [sandbox.id("Muse/Absolution")] } }],
+  ]) {
+    const { status, body } = await request(target, options);
+    assert.equal(status, 409, target);
+    assert.equal(body.error, "Check your music first.");
+  }
+
+  saveReports(["Muse"]);
+  assert.equal((await request(...decide)).status, 200);
+});
+
+test(
+  "leaves out the folders that it cannot read",
+  {
+    skip:
+      (process.platform === "win32" || process.getuid() === 0) &&
+      "Permissions do not stop this user",
+  },
+  async (t) => {
+    const albums = ["Muse/Absolution", "Muse/Private", "Queen/Jazz", "Radiohead/Kid A"];
+    const songs = albums.map((album) => `${album}/song.mp3`);
+    const sandbox = setUp(t, songs, ["Muse", "Queen", "Radiohead"]);
+    const { request } = await sandbox.startPage();
+    const locked = ["Muse/Private", "Queen"].map((name) =>
+      path.join(sandbox.music, name)
+    );
+    for (const folder of locked) fs.chmodSync(folder, 0o000);
+    try {
+      const { body: artists } = await request("/artists");
+      assert.deepEqual(
+        artists.map(({ name, albums }) => [name, ...albums.map(({ name }) => name)]),
+        [
+          ["Muse", "Absolution"],
+          ["Radiohead", "Kid A"],
+        ]
+      );
+      const { lastCheck } = (await request("/state")).body;
+      assert.equal(lastCheck.summary, "Spotify has all the songs of 2 albums.");
+      assert.deepEqual((await request("/missing")).body, []);
+      const [{ folder, artists: size }] = (await request("/folders")).body;
+      assert.deepEqual([folder, size], [sandbox.music, 3]);
+
+      // And they stay, although the rest of the artist goes
+      await request(...sandbox.decide("delete", "Muse/Absolution"));
+      const body = { ids: [sandbox.id("Muse/Absolution")] };
+      const moved = await request("/trash", { method: "POST", body });
+      assert.deepEqual(moved.body.failed, []);
+    } finally {
+      for (const folder of locked) fs.chmodSync(folder, 0o700);
+    }
+    assert.deepEqual(fs.readdirSync(sandbox.trash), ["Absolution"]);
+    for (const song of ["Muse/Private/song.mp3", "Queen/Jazz/song.mp3"]) {
+      assert.ok(fs.existsSync(path.join(sandbox.music, song)), song);
+    }
+  }
+);
+
 // Start a review in which the user decides this about each album and each song. Use
 // `move` to do the same as the last screen of the page.
 async function setUpMarked(t, files, reported, songs, decisions) {
   const sandbox = setUp(t, files, reported, songs);
-  const review = await sandbox.startReview();
-  const id = (file) => getId(path.join(sandbox.music, file));
+  const review = await sandbox.startPage();
 
-  async function decide(file, decision) {
-    const target = sandbox.decision(file);
-    const body = { decision };
-    const { status } = await review.request(target, { method: "PUT", body });
-    assert.equal(status, 200, file);
+  async function decide(decision, ...files) {
+    const { status } = await review.request(...sandbox.decide(decision, ...files));
+    assert.equal(status, 200, files.join());
   }
   for (const [file, decision] of Object.entries(decisions)) {
-    await decide(file, decision);
+    await decide(decision, file);
   }
 
   const list = (folder) =>
@@ -480,10 +638,12 @@ async function setUpMarked(t, files, reported, songs, decisions) {
   return {
     ...sandbox,
     review,
-    id,
     decide,
     move: (...files) =>
-      review.request("/trash", { method: "POST", body: { ids: files.map(id) } }),
+      review.request("/trash", {
+        method: "POST",
+        body: { ids: files.map(sandbox.id) },
+      }),
     listMusic: () => list(sandbox.music),
     listTrash: () => list(sandbox.trash),
     readDecided: () =>
@@ -615,7 +775,7 @@ test("only moves what the user marked and saw in the page", async (t) => {
   assert.equal(readDecided(), "Muse/Showbiz\tkeep\nMuse/Origin\tdelete\n");
 
   // Or changed their mind
-  await decide("Muse/Origin", null);
+  await decide(null, "Muse/Origin");
   assert.equal((await move("Muse/Origin")).status, 409);
   fs.rmSync(path.join(cwd, "review.txt"));
   const { status: late, body: answer } = await move("Muse/Origin");
@@ -636,10 +796,8 @@ test("moves each album only once if the user asks twice", async (t) => {
     move("Muse/Absolution"),
     move("Muse/Absolution"),
   ]);
-  assert.deepEqual(
-    answers.map(({ status }) => status),
-    [200, 409]
-  );
+  // Any of them can be the first one
+  assert.deepEqual(answers.map(({ status }) => status).sort(), [200, 409]);
   assert.deepEqual(listTrash(), ["Absolution/song.mp3"]);
 });
 
@@ -673,7 +831,9 @@ test("does not move an album that changed while the page was open", async (t) =>
     body.failed.map((failed) => failed.id),
     [id("Muse/Absolution"), id(post[0])]
   );
-  for (const { error } of body.failed) assert.match(error, /^It changed after/);
+  for (const { error } of body.failed) {
+    assert.match(error, /^It has changed since you decided/);
+  }
   assert.deepEqual(listTrash(), ["Showbiz/song.mp3", "b.mp3"]);
   assert.deepEqual(listMusic(), [
     "Björk/Post/Demo.mp3",
@@ -736,16 +896,16 @@ test("says what could not be moved, and moves the rest", async (t) => {
 test("does not mix up the albums of a page from another day", async (t) => {
   const songs = ["Muse/Absolution/a.mp3", "Muse/Showbiz/b.mp3"];
   const sandbox = setUp(t, songs, ["Muse"]);
-  const before = await sandbox.startReview();
+  const before = await sandbox.startPage();
   const [{ albums }] = (await before.request("/artists")).body;
   await before.stop();
 
   fs.rmSync(path.join(sandbox.music, "Muse", "Absolution"), { recursive: true });
-  const { request } = await sandbox.startReview();
+  const { request } = await sandbox.startPage();
   const answers = [];
   for (const { id } of albums) {
-    const body = { decision: "delete" };
-    answers.push(await request(`/decisions/${id}`, { method: "PUT", body }));
+    const body = { ids: [id], decision: "delete" };
+    answers.push(await request("/decisions", { method: "PUT", body }));
   }
   assert.deepEqual(
     answers.map(({ status }) => status),
@@ -768,7 +928,7 @@ async function setUpLibrary(t) {
   const sessionFile = path.join(sandbox.configFile, "..", "session.json");
 
   async function start() {
-    const review = await sandbox.startReview({ spotify });
+    const review = await sandbox.startPage({ spotify });
     return {
       ...review,
 
@@ -905,7 +1065,7 @@ test("says why it cannot add a song", async (t) => {
   const sandbox = setUp(t, songs, ["Muse"]);
   // Spotify does not have this one anymore
   const spotify = await startFakeSpotify(t, { "Muse - Demo": [foundTracks()] });
-  const { request } = await sandbox.startReview({ spotify });
+  const { request } = await sandbox.startPage({ spotify });
 
   for (const [file, body, status, error] of [
     ["Demo.mp3", { isSaved: true }, 404, /Spotify does not have this song/],
@@ -923,10 +1083,11 @@ test("says why it cannot add a song", async (t) => {
 test("does not answer to other websites", async (t) => {
   const sandbox = setUp(t, ["Muse/Absolution/a.mp3"], ["Muse"]);
   const spotify = await startFakeSpotify(t);
-  const { url, request } = await sandbox.startReview({ spotify });
+  const { url, request } = await sandbox.startPage({ spotify });
   const { host, port } = new URL(url);
-  const decision = sandbox.decision("Muse/Absolution");
   const song = sandbox.song("Muse/Absolution/a.mp3");
+  const ids = [sandbox.id("Muse/Absolution")];
+  const decision = { ids, decision: "delete" };
 
   for (const [headers, status] of [
     [{ Host: host }, 200],
@@ -941,7 +1102,7 @@ test("does not answer to other websites", async (t) => {
       assert.equal(answer.status, status, JSON.stringify({ target, headers }));
     }
     for (const [target, body] of [
-      [decision, { decision: "delete" }],
+      ["/decisions", decision],
       [song, { isSaved: true }],
     ]) {
       const answer = await request(target, { method: "PUT", headers, body });
@@ -957,8 +1118,7 @@ test("does not answer to other websites", async (t) => {
   }
 
   // Not even to move what the user marked
-  await request(decision, { method: "PUT", body: { decision: "delete" } });
-  const body = { ids: [decision.split("/").at(-1)] };
+  await request("/decisions", { method: "PUT", body: decision });
   for (const [headers, status] of [
     [{ Host: "example.com" }, 403],
     [{ Host: host, Origin: "https://example.com" }, 403],
@@ -966,7 +1126,8 @@ test("does not answer to other websites", async (t) => {
     [{ Host: host, Origin: url }, 200],
   ]) {
     assert.ok(fs.existsSync(path.join(sandbox.music, "Muse")));
-    const answer = await request("/trash", { method: "POST", headers, body });
+    const options = { method: "POST", headers, body: { ids } };
+    const answer = await request("/trash", options);
     assert.equal(answer.status, status, JSON.stringify(headers));
   }
   assert.deepEqual(fs.readdirSync(sandbox.trash), ["Muse"]);
@@ -974,40 +1135,10 @@ test("does not answer to other websites", async (t) => {
 
 test("can run twice at the same time", async (t) => {
   const sandbox = setUp(t, ["Muse/Absolution/a.mp3"], ["Muse"]);
-  const first = await sandbox.startReview();
-  const second = await sandbox.startReview();
+  const first = await sandbox.startPage();
+  const second = await sandbox.startPage();
   assert.notEqual(first.url, second.url);
   for (const { request } of [first, second]) {
     assert.equal((await request("/artists")).status, 200);
-  }
-});
-
-test("says what it needs before the review", async (t) => {
-  const sandbox = createSandbox(t);
-  const withoutConfig = await sandbox.run(COMMAND);
-  assert.match(
-    withoutConfig.output,
-    /run 'spotify-library-checker-configure' first/
-  );
-  assert.equal(withoutConfig.code, 1);
-
-  sandbox.saveConfig(JSON.stringify(credentials));
-  const withoutReport = await sandbox.run(COMMAND);
-  assert.match(withoutReport.output, /spotify_matches\.txt not found/);
-  assert.match(withoutReport.output, /run 'spotify-library-checker' first/);
-  assert.equal(withoutReport.code, 1);
-
-  // The check of another version did not write this one
-  fs.writeFileSync(path.join(sandbox.cwd, "spotify_matches.txt"), "");
-  const withoutSongs = await sandbox.run(COMMAND);
-  assert.match(withoutSongs.output, /song_matches\.txt not found/);
-  assert.match(withoutSongs.output, /run 'spotify-library-checker' first/);
-  assert.equal(withoutSongs.code, 1);
-
-  for (const reported of [[], ["Gone"]]) {
-    sandbox.saveReports(reported, ["Someone Else"]);
-    const { code, output } = await sandbox.run(COMMAND);
-    assert.match(output, /There are no albums to review/);
-    assert.equal(code, 0);
   }
 });

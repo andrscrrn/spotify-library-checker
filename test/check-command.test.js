@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "child_process";
 import fs from "fs";
 import path from "path";
 import {
@@ -16,6 +17,14 @@ import {
 } from "./helpers/fake-spotify.js";
 import { createVideo } from "./helpers/create-media.js";
 import { createSandbox } from "./helpers/sandbox.js";
+
+function readLists({ readReport }) {
+  return {
+    matches: readReport("spotify_matches.txt"),
+    noMatches: readReport("no_matches.txt"),
+    songMatches: readReport("song_matches.txt"),
+  };
+}
 
 // Run the command on a music folder with these artists and albums, and also with
 // these files
@@ -35,18 +44,10 @@ async function check(t, folders, answers, files = []) {
     ...result,
     searches: spotify.searches,
     albums: spotify.albums,
-    matches: sandbox.readReport("spotify_matches.txt"),
-    noMatches: sandbox.readReport("no_matches.txt"),
-    songMatches: sandbox.readReport("song_matches.txt"),
+    ...readLists(sandbox),
     noMatchLine: (folder) => `${path.join(sandbox.music, folder)}\n`,
   };
 }
-
-test("asks for the music folder", async (t) => {
-  const { code, output } = await createSandbox(t).run("index.js");
-  assert.match(output, /Usage: spotify-library-checker \/path\/to\/music/);
-  assert.equal(code, 1);
-});
 
 test("rejects a path that is not a folder", async (t) => {
   const sandbox = createSandbox(t);
@@ -64,6 +65,7 @@ test("rejects a path that is not a folder", async (t) => {
 
 test("asks to configure the credentials first", async (t) => {
   const sandbox = createSandbox(t);
+  sandbox.addFolders("Muse/Absolution");
   const missing = await sandbox.run("index.js", { args: [sandbox.music] });
   assert.match(missing.output, /run 'spotify-library-checker-configure' first/);
   assert.equal(missing.code, 1);
@@ -128,6 +130,28 @@ test("only looks at the artist folders and the album folders inside", async (t) 
     "song Radiohead",
   ]);
   assert.equal(code, 0, output);
+  // And it says it, before the first artist
+  assert.match(
+    output,
+    /artists\.\.\.\n  ✗ Songs without an album \(1 next to the artists, not searched\)\nChecking/
+  );
+});
+
+test("does not take a folder of other files for an artist", async (t) => {
+  // This Spotify has an artist with the name of each folder
+  const run = await check(t, ["Radiohead"], {}, [
+    { name: "Muse/.DS_Store", content: "" },
+    { name: "Paris/beach.jpg", content: "" },
+    { name: "Taxes/2026.pdf", content: "" },
+  ]);
+  // Nothing is lost with an empty one
+  assert.equal(run.matches, run.matchLine("Muse") + run.matchLine("Radiohead"));
+  assert.equal(run.noMatches, run.noMatchLine("Paris") + run.noMatchLine("Taxes"));
+  assert.deepEqual(run.searches, ["Muse", "Radiohead"]);
+  assert.equal(
+    run.output.match(/✗ Songs without an album \(there are none, only other files\)/g).length,
+    2
+  );
 });
 
 test("reports an artist folder if Spotify has all its albums", async (t) => {
@@ -160,7 +184,10 @@ test("reports each album folder if Spotify only has some", async (t) => {
     run.matchLine("Radiohead/Kid A", "Radiohead - Kid A")
   );
   assert.equal(run.noMatches, run.noMatchLine("Radiohead/My Mixtape"));
-  assert.match(run.output, /artist: Radiohead\n  ✓ Kid A\n  ✗ My Mixtape\n/);
+  assert.match(
+    run.output,
+    /artist: Radiohead \(1 of 1\)\n  ✓ Kid A\n  ✗ My Mixtape\n/
+  );
   assert.equal(run.code, 0);
 });
 
@@ -181,22 +208,72 @@ test("reports an artist folder without matches if Spotify has no album", async (
 test("does not report an artist folder with songs outside its albums", async (t) => {
   const sandbox = createSandbox(t);
   sandbox.saveConfig(JSON.stringify(credentials));
-  sandbox.addFolders("Muse/Absolution", "Radiohead/Kid A");
-  sandbox.addFiles("Radiohead/My Demo.mp3");
-  // This is not a song, but a file that Finder creates
-  fs.writeFileSync(path.join(sandbox.music, "Muse", ".DS_Store"), "");
+  sandbox.addFolders("Adele/19", "Blur/13", "Muse/Absolution", "Radiohead/Kid A");
+  sandbox.addFiles("Adele/...Live.mkv", "Radiohead/My Demo.mp3", "Radiohead/Other.mp3");
+  // Something that is not a song also stays, but not what the user does not see
+  for (const name of ["Blur/photo.jpg", "Muse/.DS_Store", "Muse/._photo.jpg"]) {
+    sandbox.addFiles({ name, content: "" });
+  }
   const spotify = await startFakeSpotify(t, {
+    "19 Adele": [foundAlbums("Adele - 19")],
+    "13 Blur": [foundAlbums("Blur - 13")],
     "Absolution Muse": [foundAlbums("Muse - Absolution")],
     "Kid A Radiohead": [foundAlbums("Radiohead - Kid A")],
   });
 
-  await sandbox.run("index.js", { args: [sandbox.music], spotify });
+  const { output } = await sandbox.run("index.js", { args: [sandbox.music], spotify });
   assert.equal(
     sandbox.readReport("spotify_matches.txt"),
-    sandbox.matchLine("Muse", "Muse - Absolution") +
+    sandbox.matchLine("Adele/19", "Adele - 19") +
+      sandbox.matchLine("Blur/13", "Blur - 13") +
+      sandbox.matchLine("Muse", "Muse - Absolution") +
       sandbox.matchLine("Radiohead/Kid A", "Radiohead - Kid A")
   );
   assert.equal(sandbox.readReport("no_matches.txt"), "");
+  // It does not look for the songs, and it says it
+  assert.deepEqual(output.match(/^  . Songs without an album.*$/gm), [
+    "  ✗ Songs without an album (1 next to the albums, not searched)",
+    "  ✗ Songs without an album (2 next to the albums, not searched)",
+  ]);
+});
+
+test("looks for the songs whose name starts with a dot", async (t) => {
+  const run = await check(
+    t,
+    [],
+    {
+      "Absolution Muse": [foundAlbums("Muse - Absolution")],
+      "Muse - Absolution": [foundSongs("Muse - Hysteria")],
+      "Showbiz Muse": [foundAlbums("Muse - Showbiz")],
+      "Muse - Showbiz": [foundSongs("Muse - ...Sunburn")],
+      "Hullabaloo Muse": [foundAlbums("Muse - Hullabaloo")],
+      "Drones Muse": [foundAlbums("Muse - Drones")],
+      "Muse - Drones": [foundSongs("Muse - Reapers")],
+    },
+    [
+      "Muse/Absolution/Hysteria.mp3",
+      // Only the user has this one
+      "Muse/Absolution/...My Demo.mp3",
+      // This one has no title
+      "Muse/Drones/.mp3",
+      "Muse/Drones/Reapers.mp3",
+      "Muse/Showbiz/...Sunburn.mp3",
+      // Nobody can compare this one, so it stays
+      { name: "Muse/Hullabaloo/.38 Demo.mid", content: "" },
+      // The other ones that macOS writes are not of the user
+      { name: "Muse/Showbiz/._...Sunburn.mp3", content: "" },
+      { name: "Muse/Showbiz/.DS_Store", content: "" },
+    ]
+  );
+  assert.equal(run.matches, run.matchLine("Muse/Showbiz", "Muse - Showbiz"));
+  assert.equal(
+    run.noMatches,
+    run.noMatchLine("Muse/Absolution") +
+      run.noMatchLine("Muse/Drones") +
+      run.noMatchLine("Muse/Hullabaloo")
+  );
+  assert.match(run.output, /✗ Absolution \(1 of 2 songs missing .*: \.{3}My Demo\.mp3\)/);
+  assert.match(run.output, /✗ Drones \(1 of 2 songs missing on Spotify: \.mp3\)/);
 });
 
 test("does not report an album if Spotify lacks some of its songs", async (t) => {
@@ -665,7 +742,7 @@ test("compares the songs of an artist folder without albums", async (t) => {
   );
   assert.match(
     run.output,
-    /artist: Radiohead\n  ✗ 1 of 2 songs missing on Spotify: My Demo\.mp3\n/
+    /  ✗ Songs without an album \(1 of 2 songs missing on Spotify: My Demo\.mp3\)\n/
   );
 });
 
@@ -698,9 +775,10 @@ test("leaves out a folder if the search of a song fails", async (t) => {
       "Radiohead/Nude.mp3",
     ]
   );
-  assert.equal(run.matches, "");
-  assert.equal(run.noMatches, "");
-  assert.equal(run.songMatches, "");
+  // There is nothing to write
+  assert.equal(run.matches, null);
+  assert.equal(run.noMatches, null);
+  assert.equal(run.songMatches, null);
   assert.match(run.output, /album Unknown Album by Muse: .*Query too long/);
   assert.match(run.output, /artist Radiohead: .*Query too long/);
   assert.match(run.output, /Incomplete: 2 of 2 artists could not be checked/);
@@ -719,9 +797,13 @@ test("stops when the quota runs out between the songs of a folder", async (t) =>
     ["Muse/Unknown Album/Hysteria.mp3", "Muse/Unknown Album/Uprising.mp3"]
   );
   assert.deepEqual(run.searches, ["Hysteria Muse"]);
-  assert.equal(run.matches, "");
-  assert.equal(run.noMatches, "");
+  // It found nothing to write
+  assert.equal(run.matches, null);
+  assert.equal(run.noMatches, null);
   assert.match(run.output, /Incomplete: 2 of 2 artists could not be checked/);
+  assert.match(run.output, /because Spotify answered 429: API quota exceeded/);
+  assert.match(run.output, /The lists stay as they were/);
+  assert.doesNotMatch(run.output, /To go on, run/);
   assert.equal(run.code, 1);
 });
 
@@ -1068,9 +1150,478 @@ test("keeps the earlier reports if the credentials are rejected", async (t) => {
     args: [sandbox.music],
     spotify: await startFakeSpotify(t),
   });
-  assert.match(output, /Spotify answered 400: Invalid client/);
+  // Once, and not for each artist
+  assert.match(output, /^Error: Spotify answered 400: Invalid client/m);
+  assert.doesNotMatch(output, /Checking artist/);
   assert.equal(code, 1);
   for (const report of reports) {
     assert.equal(sandbox.readReport(report), "earlier");
   }
 });
+
+// Answer that never comes
+const never = new Promise(() => {});
+
+const quotaExceeded = () =>
+  failed(429, "Too many requests", { reason: "QUOTA_EXCEEDED" });
+
+test("says how many artists there are and what to do at the end", async (t) => {
+  const run = await check(
+    t,
+    ["Muse/Absolution", "Radiohead/Kid A"],
+    {
+      "Absolution Muse": [foundAlbums("Muse - Absolution")],
+      "Kid A Radiohead": [foundAlbums("Radiohead - Kid A")],
+    },
+    ["Radiohead/Kid A/My Demo.mp3"]
+  );
+  assert.match(run.output, /^Checking artist: Muse \(1 of 2\)$/m);
+  assert.match(run.output, /^Checking artist: Radiohead \(2 of 2\)$/m);
+  assert.match(
+    run.output,
+    /all the songs of 1 album, and some of the songs of 1 more\./
+  );
+  assert.match(run.output, /^  spotify-library-checker +Listen to them/m);
+  assert.match(run.output, /^  spotify-library-checker-delete +Decide here/m);
+  assert.doesNotMatch(run.output, /--continue/);
+
+  const nothing = await check(t, ["Unknown Band"], { "Unknown Band": [found()] });
+  assert.match(nothing.output, /Spotify has none of the songs in this folder/);
+});
+
+test("suggests the right folder if there are no artists in this one", async (t) => {
+  const sandbox = createSandbox(t);
+  sandbox.saveConfig(JSON.stringify(credentials));
+  sandbox.addFolders("Media/Music/Muse/Absolution", "Media/Music/Adele/19");
+  const spotify = await startFakeSpotify(t);
+  const { code, output } = await sandbox.run("index.js", {
+    args: [sandbox.music],
+    spotify,
+  });
+  const folder = path.join(sandbox.music, "Media", "Music");
+  assert.match(output, /There are no artists with songs in this folder/);
+  assert.ok(output.includes(`spotify-library-checker "${folder}"`), output);
+  assert.equal(code, 1);
+  assert.deepEqual(spotify.searches, []);
+
+  // But the user knows better if there are some
+  sandbox.addFolders("Queen/Jazz");
+  const args = [sandbox.music];
+  const checked = await sandbox.run("index.js", { args, spotify });
+  assert.match(checked.output, /Checking artist: Queen \(2 of 2\)/);
+  assert.equal(checked.code, 0);
+});
+
+test("does not check a folder without artists", async (t) => {
+  const sandbox = createSandbox(t);
+  sandbox.saveConfig(JSON.stringify(credentials));
+  sandbox.addFiles("song.mp3");
+  // What the user has at home is not music
+  fs.mkdirSync(path.join(sandbox.home, "Documents", "Taxes"), { recursive: true });
+  const spotify = await startFakeSpotify(t);
+  for (const folder of [sandbox.music, sandbox.home, sandbox.root]) {
+    const { code, output } = await sandbox.run("index.js", { args: [folder], spotify });
+    assert.match(output, /It needs a folder for each artist inside/, folder);
+    assert.equal(code, 1);
+  }
+  assert.deepEqual(spotify.searches, []);
+  assert.equal(sandbox.readReport("spotify_matches.txt"), null);
+});
+
+test("does not check the home folder if it is a link either", async (t) => {
+  const sandbox = createSandbox(t);
+  sandbox.saveConfig(JSON.stringify(credentials));
+  const home = path.join(sandbox.root, "real home");
+  fs.renameSync(sandbox.home, home);
+  fs.symlinkSync(home, sandbox.home, "junction");
+  fs.mkdirSync(path.join(home, "Documents", "Taxes"), { recursive: true });
+  const spotify = await startFakeSpotify(t);
+  for (const folder of ["~", sandbox.home, home]) {
+    const { code, output } = await sandbox.run("index.js", { args: [folder], spotify });
+    assert.match(output, /It needs a folder for each artist inside/, folder);
+    assert.equal(code, 1);
+  }
+  assert.deepEqual(spotify.searches, []);
+});
+
+test("knows a folder that is written in another way", async (t) => {
+  const sandbox = createSandbox(t);
+  sandbox.saveConfig(JSON.stringify(credentials));
+  sandbox.addFolders("Adele/19", "Muse/Absolution");
+  const link = path.join(sandbox.root, "link");
+  fs.symlinkSync(sandbox.music, link, "junction");
+  // Some systems do not care about the capital letters
+  const names = [link, path.join(sandbox.root, "MUSIC")].filter((name) =>
+    fs.existsSync(name)
+  );
+  for (const name of names) {
+    const spotify = await startFakeSpotify(t, {
+      "19 Adele": [foundAlbums("Adele - 19")],
+      "Absolution Muse": [quotaExceeded(), foundAlbums("Muse - Absolution")],
+    });
+    const run = (...args) => sandbox.run("index.js", { args, spotify });
+    await run(name);
+    const found = sandbox.matchLine("Adele", "Adele - 19");
+    assert.equal(sandbox.readReport("spotify_matches.txt"), found, name);
+
+    spotify.searches.length = 0;
+    await run("--continue", name);
+    assert.deepEqual(spotify.searches, ["Absolution Muse"]);
+    assert.equal(
+      sandbox.readReport("spotify_matches.txt"),
+      found + sandbox.matchLine("Muse", "Muse - Absolution")
+    );
+  }
+});
+
+test("only checks the artists that are left to go on with a check", async (t) => {
+  const sandbox = createSandbox(t);
+  sandbox.saveConfig(JSON.stringify(credentials));
+  const folders = ["Adele/19", "Muse/Absolution", "Muse/Showbiz", "Radiohead/Kid A"];
+  sandbox.addFolders(...folders);
+  const answers = {
+    "19 Adele": [foundAlbums("Adele - 19")],
+    "Absolution Muse": [foundAlbums("Muse - Absolution")],
+    // The quota runs out with the second album of the second artist
+    "Showbiz Muse": [quotaExceeded(), foundAlbums()],
+    "Kid A Radiohead": [foundAlbums("Radiohead - Kid A")],
+  };
+  const spotify = await startFakeSpotify(t, answers);
+  // This Spotify does not say who plays the songs of an album
+  const songLine = (folder) =>
+    sandbox.songLine(`${folder}/song.mp3`, " - song", "100.0%", songUrl("song"));
+
+  const first = await sandbox.run("index.js", { args: [sandbox.music], spotify });
+  assert.match(first.output, /Incomplete: 2 of 3 artists/);
+  assert.match(first.output, /^  spotify-library-checker --continue$/m);
+  assert.equal(first.code, 1);
+  assert.deepEqual(readLists(sandbox), {
+    matches:
+      sandbox.matchLine("Adele", "Adele - 19") +
+      sandbox.matchLine("Muse/Absolution", "Muse - Absolution"),
+    noMatches: "",
+    songMatches: songLine("Adele/19") + songLine("Muse/Absolution"),
+  });
+
+  // It knows which folder it is, and it checks again the artist that it left half done
+  answers["Absolution Muse"] = [foundAlbums("Muse - Absolution")];
+  spotify.searches.length = 0;
+  const second = await sandbox.run("index.js", { args: ["--continue"], spotify });
+  assert.match(second.output, /^Checking artist: Muse \(2 of 3\)$/m);
+  assert.match(second.output, /^Checking artist: Radiohead \(3 of 3\)$/m);
+  assert.match(second.output, /Processing complete!/);
+  assert.equal(second.code, 0);
+  assert.deepEqual(spotify.searches, [
+    "Absolution Muse",
+    "Showbiz Muse",
+    "song Muse",
+    "Kid A Radiohead",
+  ]);
+  const complete = {
+    matches:
+      sandbox.matchLine("Adele", "Adele - 19") +
+      sandbox.matchLine("Muse/Absolution", "Muse - Absolution") +
+      sandbox.matchLine("Radiohead", "Radiohead - Kid A"),
+    noMatches: `${path.join(sandbox.music, "Muse", "Showbiz")}\n`,
+    songMatches:
+      songLine("Adele/19") + songLine("Muse/Absolution") + songLine("Radiohead/Kid A"),
+  };
+  assert.deepEqual(readLists(sandbox), complete);
+
+  // There is nothing left
+  spotify.searches.length = 0;
+  const third = await sandbox.run("index.js", {
+    args: ["--continue", sandbox.music],
+    spotify,
+  });
+  assert.match(third.output, /Processing complete!\nSpotify has all the songs of 3 albums\.\n/);
+  assert.deepEqual(spotify.searches, []);
+  assert.deepEqual(readLists(sandbox), complete);
+});
+
+test("goes on with the artists that are new since the last check", async (t) => {
+  const sandbox = createSandbox(t);
+  sandbox.saveConfig(JSON.stringify(credentials));
+  // With only one, its folder could be the one of the music
+  sandbox.addFolders("Adele/19", "Adele/21");
+  const spotify = await startFakeSpotify(t, {
+    "19 Adele": [foundAlbums("Adele - 19")],
+    "Hysteria Muse": [foundTracks("Muse - Hysteria")],
+  });
+  await sandbox.run("index.js", { args: [sandbox.music], spotify });
+
+  // Without any album
+  sandbox.addFiles("Muse/Hysteria.mp3");
+  const { output } = await sandbox.run("index.js", { args: ["--continue"], spotify });
+  assert.deepEqual(output.match(/Checking artist: .*/g), ["Checking artist: Muse (2 of 2)"]);
+  assert.equal(
+    sandbox.readReport("spotify_matches.txt"),
+    sandbox.matchLine("Adele/19", "Adele - 19") + sandbox.matchLine("Muse")
+  );
+});
+
+test("goes on with the music that is new in the artists that it checked", async (t) => {
+  const sandbox = createSandbox(t);
+  sandbox.saveConfig(JSON.stringify(credentials));
+  sandbox.addFolders("Adele/19", "Blur/13", "Muse/Absolution");
+  sandbox.addFiles("Radiohead/Kid A/Optimistic.mp3", "Radiohead/My Demos/a.mp3");
+  const found = (name) => Array(2).fill(foundAlbums(name));
+  const spotify = await startFakeSpotify(t, {
+    "19 Adele": found("Adele - 19"),
+    "21 Adele": found("Adele - 21"),
+    "13 Blur": found("Blur - 13"),
+    "Absolution Muse": found("Muse - Absolution"),
+    "Kid A Radiohead": found("Radiohead - Kid A"),
+    "Radiohead - Kid A": Array(2).fill(foundSongs("Radiohead - Optimistic")),
+  });
+  const run = (...args) => sandbox.run("index.js", { args, spotify });
+  await run(sandbox.music);
+  const { matches } = readLists(sandbox);
+  assert.equal(
+    matches,
+    sandbox.matchLine("Adele", "Adele - 19") +
+      sandbox.matchLine("Blur", "Blur - 13") +
+      sandbox.matchLine("Muse", "Muse - Absolution") +
+      sandbox.matchLine("Radiohead/Kid A", "Radiohead - Kid A")
+  );
+
+  // An album, a picture, a song in a complete album, and another one that is not there
+  sandbox.addFiles(
+    "Adele/21/song.mp3",
+    { name: "Blur/13/cover.jpg", content: "" },
+    "Muse/Absolution/song.mp3",
+    "Radiohead/Kid A/My Remix.mp3"
+  );
+  const { output } = await run("--continue");
+  assert.deepEqual(output.match(/Checking artist: .*/g), [
+    "Checking artist: Adele (3 of 4)",
+    "Checking artist: Radiohead (4 of 4)",
+  ]);
+  assert.equal(
+    sandbox.readReport("spotify_matches.txt"),
+    sandbox.matchLine(
+      "Adele",
+      "Adele - 19, 21",
+      "100.0%",
+      artistUrl("Adele")
+    ) +
+      sandbox.matchLine("Blur", "Blur - 13") +
+      sandbox.matchLine("Muse", "Muse - Absolution")
+  );
+
+  // There is nothing new now
+  spotify.searches.length = 0;
+  await run("--continue");
+  assert.deepEqual(spotify.searches, []);
+});
+
+test(
+  "goes on until the end with the songs that the reports cannot hold",
+  { skip: process.platform === "win32" && "Its folders cannot have these names" },
+  async (t) => {
+    const sandbox = createSandbox(t);
+    sandbox.saveConfig(JSON.stringify(credentials));
+    sandbox.addFiles("Muse/Absolution/Hys\tteria.mp3");
+    const spotify = await startFakeSpotify(t, {
+      "Absolution Muse": [foundAlbums("Muse - Absolution")],
+      "Muse - Absolution": [foundSongs("Muse - Hysteria")],
+    });
+    await sandbox.run("index.js", { args: [sandbox.music], spotify });
+    spotify.searches.length = 0;
+    const { output, code } = await sandbox.run("index.js", {
+      args: ["--continue", sandbox.music],
+      spotify,
+    });
+    assert.deepEqual(spotify.searches, [], output);
+    assert.equal(code, 0);
+  }
+);
+
+test("does not repeat an artist whose folder has another name now", async (t) => {
+  const sandbox = createSandbox(t);
+  sandbox.saveConfig(JSON.stringify(credentials));
+  sandbox.addFolders("Adele/19", "muse/Showbiz", "radio head/Kid A");
+  const spotify = await startFakeSpotify(t, {
+    "19 Adele": [foundAlbums("Adele - 19")],
+    "Showbiz muse": [foundAlbums("Muse - Showbiz")],
+    "Showbiz Muse": [foundAlbums("Muse - Showbiz")],
+    "Kid A radio head": [foundAlbums("Radiohead - Kid A")],
+    "Kid A Radiohead": [foundAlbums("Radiohead - Kid A")],
+  });
+  await sandbox.run("index.js", { args: [sandbox.music], spotify });
+  const marked = path.join(sandbox.music, "muse", "Showbiz");
+  fs.writeFileSync(path.join(sandbox.cwd, "review.txt"), `${marked}\tdelete\n`);
+  // Most systems find the first one with both names
+  for (const [before, now] of [["muse", "Muse"], ["radio head", "Radiohead"]]) {
+    fs.renameSync(path.join(sandbox.music, before), path.join(sandbox.music, now));
+  }
+  await sandbox.run("index.js", { args: ["--continue"], spotify });
+  assert.equal(
+    sandbox.readReport("spotify_matches.txt"),
+    ["Adele - 19", "Muse - Showbiz", "Radiohead - Kid A"]
+      .map((name) => sandbox.matchLine(name.split(" - ")[0], name))
+      .join("")
+  );
+
+  // What the user decided about the other name does not count, so it does not delete it
+  const { output } = await sandbox.run("spotify-checker-delete.js", { answers: ["y"] });
+  assert.match(output, /You marked nothing to delete/);
+  assert.deepEqual(fs.readdirSync(sandbox.trash), []);
+});
+
+test("cannot go on without the lists of a check", async (t) => {
+  const { code, output } = await createSandbox(t).run("index.js", {
+    args: ["--continue"],
+  });
+  assert.match(output, /There is no check in this folder to go on with/);
+  assert.equal(code, 1);
+});
+
+test("goes on in another music folder with new lists", async (t) => {
+  const sandbox = createSandbox(t);
+  sandbox.saveConfig(JSON.stringify(credentials));
+  sandbox.addFolders("Old/Muse/Absolution", "New/Muse/Absolution");
+  sandbox.saveReports(["Old/Muse/Absolution"]);
+  const spotify = await startFakeSpotify(t, {
+    "Absolution Muse": [foundAlbums("Muse - Absolution")],
+  });
+  const folder = path.join(sandbox.music, "New");
+  await sandbox.run("index.js", { args: ["--continue", folder], spotify });
+  assert.equal(
+    sandbox.readReport("spotify_matches.txt"),
+    sandbox.matchLine("New/Muse", "Muse - Absolution")
+  );
+});
+
+test("says how to go on only if there are lists of that folder", async (t) => {
+  const sandbox = createSandbox(t);
+  sandbox.saveConfig(JSON.stringify(credentials));
+  sandbox.addFolders("Old/Adele/19", "Old/Blur/13", "New/Muse/Absolution");
+  const spotify = await startFakeSpotify(t, {
+    "13 Blur": [quotaExceeded()],
+    "Absolution Muse": [quotaExceeded(), quotaExceeded(), quotaExceeded()],
+  });
+  const run = async (...args) => {
+    const { output } = await sandbox.run("index.js", { args, spotify });
+    assert.match(output, /The lists stay as they were/);
+    return /^  spotify-library-checker --continue$/m.test(output);
+  };
+
+  const folder = path.join(sandbox.music, "New");
+  assert.equal(await run(folder), false);
+  sandbox.saveReports(["Old/Adele"]);
+  assert.equal(await run(folder), false);
+  assert.equal(await run("--continue", folder), false);
+  assert.equal(await run("--continue"), true);
+});
+
+test(
+  "stops with Ctrl+C, and keeps what it found",
+  { skip: process.platform === "win32" && "Windows has no such signal" },
+  async (t) => {
+    for (const terminal of [false, true]) {
+      const sandbox = createSandbox(t);
+      sandbox.saveConfig(JSON.stringify(credentials));
+      sandbox.addFolders("Adele/19", "Muse/Absolution", "Muse/Showbiz", "Radiohead/Kid A");
+      const spotify = await startFakeSpotify(t, {
+        "19 Adele": [foundAlbums("Adele - 19")],
+        "Absolution Muse": [foundAlbums("Muse - Absolution")],
+        "Showbiz Muse": [never],
+      });
+      const { code, signal, output } = await sandbox.run("index.js", {
+        args: [sandbox.music],
+        spotify,
+        terminal,
+        // In the middle of an artist, that goes in no list
+        stopAt: /Absolution/,
+      });
+      assert.match(output, /Stopped: 2 of 3 artists are left/);
+      assert.match(output, /^  spotify-library-checker --continue$/m);
+      assert.doesNotMatch(output, /Error|Processing complete/);
+      // It is the same for a terminal if the last one comes when it has already ended
+      assert.ok(code === 130 || signal === "SIGINT", `${code} ${signal}`);
+      assert.equal(
+        sandbox.readReport("spotify_matches.txt"),
+        sandbox.matchLine("Adele", "Adele - 19")
+      );
+      assert.equal(sandbox.readReport("no_matches.txt"), "");
+    }
+  }
+);
+
+test(
+  "ends with another Ctrl+C if something does not answer",
+  { skip: process.platform === "win32" && "Windows has no such signal" },
+  async (t) => {
+    const sandbox = createSandbox(t);
+    sandbox.saveConfig(JSON.stringify(credentials));
+    sandbox.addFolders("Muse/Absolution");
+    // Nobody reads this one, so writing there never ends
+    execFileSync("mkfifo", [path.join(sandbox.cwd, "spotify_matches.txt.new")]);
+    const { signal } = await sandbox.run("index.js", {
+      args: [sandbox.music],
+      spotify: await startFakeSpotify(t),
+      stopAt: /✗ Absolution/,
+    });
+    assert.equal(signal, "SIGINT");
+  }
+);
+
+test("keeps the last lists until it finds something", async (t) => {
+  const sandbox = createSandbox(t);
+  sandbox.addFolders("Muse/Absolution");
+  sandbox.saveReports(["Muse"]);
+  const lists = readLists(sandbox);
+  const run = async (answers, config = credentials) => {
+    sandbox.saveConfig(JSON.stringify(config));
+    const spotify = await startFakeSpotify(t, answers);
+    return sandbox.run("index.js", { args: [sandbox.music], spotify });
+  };
+
+  const rejected = await run({}, { ...credentials, clientSecret: "wrong" });
+  assert.match(rejected.output, /Spotify answered 400/);
+  assert.deepEqual(readLists(sandbox), lists);
+
+  // Because of something that ends the check, or only leaves out each artist
+  for (const failure of [quotaExceeded(), failed(400, "Query too long")]) {
+    const { output } = await run({ "Absolution Muse": [failure] });
+    assert.match(output, /Incomplete: 1 of 1 .* The lists stay as they were/);
+    assert.deepEqual(readLists(sandbox), lists);
+  }
+
+  // Not finding anything is a result too
+  await run({ "Absolution Muse": [foundAlbums()] });
+  assert.deepEqual(readLists(sandbox), {
+    matches: "",
+    noMatches: `${path.join(sandbox.music, "Muse")}\n`,
+    songMatches: "",
+  });
+  assert.deepEqual(
+    fs.readdirSync(sandbox.cwd).filter((name) => name.endsWith(".new")),
+    []
+  );
+});
+
+test(
+  "says it at once if it cannot write the lists",
+  {
+    skip:
+      (process.platform === "win32" || process.getuid() === 0) &&
+      "Permissions do not stop this user",
+  },
+  async (t) => {
+    const sandbox = createSandbox(t);
+    sandbox.saveConfig(JSON.stringify(credentials));
+    sandbox.addFolders("Muse/Absolution");
+    const spotify = await startFakeSpotify(t);
+    fs.chmodSync(sandbox.cwd, 0o500);
+    const { code, output } = await sandbox.run("index.js", {
+      args: [sandbox.music],
+      spotify,
+    });
+    fs.chmodSync(sandbox.cwd, 0o700);
+    assert.match(output, /Cannot write the lists in .*cwd/);
+    assert.equal(code, 1);
+    assert.deepEqual(spotify.searches, []);
+  }
+);
