@@ -22,6 +22,19 @@ let position = -1; // Place of the last album that was opened, among all of them
 let rows = new Map(); // The songs that are open, by the id of each one
 let selected = null; // The song that the keys act on
 
+// Change something that the user was waiting for. If it does not need the same place as
+// before, what is below moves, and the user can be about to click on something there. So
+// for a moment nothing takes a click, because it would be on something else.
+let timer;
+function changeLater(element, change) {
+  const { offsetHeight } = element;
+  change();
+  if (element.offsetHeight === offsetHeight) return;
+  byId("review").classList.add("moved");
+  clearTimeout(timer);
+  timer = setTimeout(() => byId("review").classList.remove("moved"), 500);
+}
+
 // Songs
 
 // Button to play one of the two versions of a song
@@ -102,7 +115,9 @@ function createSave({ id, track }) {
       if (login) location.assign(login);
       else track.isSaved = isSaved;
     } catch ({ message }) {
-      error.textContent = `Not saved. ${message}`;
+      changeLater(button.closest(".song"), () => {
+        error.textContent = `Not saved. ${message}`;
+      });
     }
     update();
   }
@@ -138,8 +153,8 @@ function createSong(song, album) {
   return row;
 }
 
-// The same row until Spotify answers. It has the same size, so that the buttons below do
-// not move when the user is about to click on one.
+// The same row until Spotify answers. It has the same size, unless a name is very long,
+// so that the buttons below do not move when the user is about to click on one.
 function createLoading(song, album) {
   const { name } = song;
   return create(
@@ -170,24 +185,28 @@ function showRows(section, songs, { missing }) {
 
 async function showSongs(album, section) {
   const { id, songs } = album;
-  if (!album.found) {
-    showRows(section, songs.map((song) => createLoading(song, album)), album);
+  const showFound = () =>
+    showRows(section, album.found.map((song) => createSong(song, album)), album);
+  if (album.found) {
+    showFound();
+    return;
   }
+
+  showRows(section, songs.map((song) => createLoading(song, album)), album);
   try {
-    album.found ??= (await request(`/albums/${id}`)).map((song) => ({ ...song, album }));
+    const found = await request(`/albums/${id}`);
+    album.found = found.map((song) => ({ ...song, album }));
   } catch (error) {
     const retry = create("button", {
       type: "button",
       textContent: "Try again",
       onclick: () => showSongs(album, section),
     });
-    section.replaceChildren(
-      create("p", { className: "message" }, error.message, retry)
-    );
+    const message = create("p", { className: "message" }, error.message, retry);
+    changeLater(section, () => section.replaceChildren(message));
     return;
   }
-
-  showRows(section, album.found.map((song) => createSong(song, album)), album);
+  changeLater(section, showFound);
 }
 
 // Albums

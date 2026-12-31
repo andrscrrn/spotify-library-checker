@@ -929,6 +929,11 @@ button.version:hover,
   border-radius: 6px;
 }
 
+/* What is there has just moved, so a click could be on something else */
+#review.moved > * {
+  pointer-events: none;
+}
+
 /* What goes to the trash */
 
 #trash > header {

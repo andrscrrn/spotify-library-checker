@@ -653,7 +653,7 @@ test("moves nothing when the songs of an album come", options, async (t) => {
   const songs = ["a", "b", "Demo"].map((name) => `Muse/Absolution/${name}.mp3`);
   const files = [...songs, "Muse/Showbiz/c.mp3"];
   // It needs two lines
-  const album = { name: "The Same Song in an Album With a Long Name", release_date: "2003" };
+  const album = { name: "An Album With Quite a Long Name", release_date: "2003" };
   const answers = { "Muse - a": [withFields({ album }, foundTracks("Muse - a"))] };
   const { click, press, waitForText, getTexts, evaluate, errors } = await openReview(
     t,
@@ -698,7 +698,67 @@ test("moves nothing when the songs of an album come", options, async (t) => {
   }
   await waitForText(".version.spotify", album.name);
   assert.deepEqual(await getPlaces(), places);
+  // So the user can click at once
+  assert.equal(await evaluate(() => document.querySelectorAll(".moved").length), 0);
   await waitForText("#progress", "3 to decide · 0 to delete · 0 to keep");
+  assert.deepEqual(errors, []);
+});
+
+test("takes no click on what has just moved", options, async (t) => {
+  // So many albums are closed until the user opens one
+  const songs = ["1/a", "1/Demo", "2/b", "3/c", "4/d"];
+  const files = songs.map((name) => `Muse/${name}.mp3`);
+  // It needs more lines than the ones that have a place until it comes
+  const album = { name: "A Very Long Name ".repeat(8), release_date: "2003" };
+  const found = withFields({ album }, foundTracks("Muse - a"));
+  const answers = { tracks: [failed(400, "No")], "Muse - a": [found, found] };
+  const { click, clickAt, waitForText, evaluate, errors } = await openReview(t, files, {
+    answers,
+  });
+  await waitForText("#progress", "4 to decide");
+  await evaluate(() => {
+    // The time only goes on when the test says it
+    const waiting = [];
+    window.setTimeout = (task) => waiting.push(task);
+    window.goOn = () => waiting.splice(0).forEach((task) => task());
+    // The library on Spotify does not answer
+    const { fetch } = window;
+    window.requests = [];
+    window.fetch = (address, details) => {
+      window.requests.push(address);
+      return address.startsWith("/songs/") ? Promise.reject() : fetch(address, details);
+    };
+  });
+  const clickNow = async (selector) => {
+    const place = await evaluate((selector) => {
+      const button = document.querySelector(selector);
+      button.scrollIntoView({ block: "nearest" });
+      const { x, y, width, height } = button.getBoundingClientRect();
+      return { x: x + width / 2, y: y + height / 2 };
+    }, selector);
+    await clickAt(place);
+  };
+  const [song, other] = [".song .delete", ".album:nth-of-type(2) .delete"];
+
+  await click(".album h3 button");
+  await waitForText(".message", "Try again");
+  await clickNow(other);
+  await evaluate(() => window.goOn());
+  await click(".message button");
+  await waitForText(".version.spotify", album.name.trim());
+  await clickNow(song);
+  await clickNow(other);
+  await evaluate(() => window.goOn());
+  await click(".save");
+  await waitForText(".match .error", "Not saved.");
+  await clickNow(other);
+  await evaluate(() => window.goOn());
+
+  // None of those clicks decided anything, and the next ones do
+  assert.equal(await evaluate(() => window.requests.includes("/decisions")), false);
+  await click(song);
+  await click(other);
+  await waitForText("#progress", "2 to decide · 2 to delete · 0 to keep");
   assert.deepEqual(errors, []);
 });
 

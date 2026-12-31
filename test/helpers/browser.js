@@ -195,6 +195,7 @@ export async function openPage(t, url) {
         );
         if (!element?.checkVisibility()) return null;
         if (element.disabled || element.closest("[inert]")) return null;
+        if (getComputedStyle(element).pointerEvents === "none") return null;
         element.scrollIntoView({ block: "nearest" });
         const { x, y, width, height } = element.getBoundingClientRect();
         const center = { x: x + width / 2, y: y + height / 2 };
@@ -205,19 +206,21 @@ export async function openPage(t, url) {
       text
     );
 
+  // Click on a place, whatever is there
+  async function clickAt({ x, y }) {
+    const press = { x, y, button: "left", clickCount: 1 };
+    await send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
+    await send("Input.dispatchMouseEvent", { type: "mousePressed", ...press });
+    await send("Input.dispatchMouseEvent", { type: "mouseReleased", ...press });
+  }
+
   return {
     reload,
     errors,
     evaluate,
     waitFor,
-
-    async click(selector, text) {
-      const place = await locate(selector, text);
-      const press = { ...place, button: "left", clickCount: 1 };
-      await send("Input.dispatchMouseEvent", { type: "mouseMoved", ...place });
-      await send("Input.dispatchMouseEvent", { type: "mousePressed", ...press });
-      await send("Input.dispatchMouseEvent", { type: "mouseReleased", ...press });
-    },
+    clickAt,
+    click: async (selector, text) => clickAt(await locate(selector, text)),
 
     async press(key) {
       const { code, keyCode, text } = KEYS[key] ?? {
