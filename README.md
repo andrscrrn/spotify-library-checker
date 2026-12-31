@@ -2,6 +2,7 @@
 
 [![npm version](https://img.shields.io/npm/v/spotify-library-checker.svg)](https://www.npmjs.com/package/spotify-library-checker)
 [![npm downloads](https://img.shields.io/npm/dm/spotify-library-checker.svg)](https://www.npmjs.com/package/spotify-library-checker)
+[![Node.js version](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2Fandrscrrn%2Fspotify-library-checker%2Fmain%2Fpackage.json&query=%24.engines.node&label=node&color=brightgreen)](https://nodejs.org)
 [![License](https://img.shields.io/npm/l/spotify-library-checker.svg)](https://github.com/andrscrrn/spotify-library-checker/blob/main/LICENSE)
 [![PayPal](https://img.shields.io/badge/Donate-PayPal-blue.svg)](https://www.paypal.me/andrscrrn)
 
@@ -37,7 +38,17 @@ Or run it directly using npx:
 ```bash
 npx -p spotify-library-checker spotify-library-checker-configure
 npx spotify-library-checker "/path/to/your/music"
+npx -p spotify-library-checker spotify-library-checker-delete
 ```
+
+### Upgrading from Version 1
+
+The commands, the configuration file and the format of the two lists are the same, but:
+
+- It needs Node.js 22 or higher
+- Run the check again before you delete anything. Version 1 only compared the names of the artists, so its list can have folders with songs that are not on Spotify
+- The lists can have album folders now, not only artist folders
+- Folders go to the trash instead of being deleted for good
 
 ## Configuration
 
@@ -46,8 +57,8 @@ Before using the tool, you need to configure your Spotify API credentials:
 1. Get your Spotify API credentials:
 
    1. Go to [Spotify Developer Dashboard](https://developer.spotify.com/dashboard)
-   2. Create a new application
-   3. Copy the Client ID and Client Secret
+   2. Create a new application. It asks for a redirect URI, which this tool does not use, so `http://127.0.0.1:8000/callback` is fine
+   3. Copy the Client ID and Client Secret from the settings of the application
 
 2. Run the configuration command:
 
@@ -78,14 +89,18 @@ The directory should have a folder for each artist, with a folder for each album
     └── Garden State
 ```
 
+The Music app of macOS keeps its songs this way, usually in `~/Music/Music/Media.localized/Music`.
+
 This will:
 
 1. Scan the artist folders in the specified directory and the album folders inside them
 2. Look for each album on Spotify and compare its songs with yours
 3. Look for the other songs one by one: the ones that the album does not have, the ones of an album that Spotify does not have, and the ones in an artist folder without album folders
-4. Generate two files:
+4. Generate two files in the folder where you run the command, in place of the ones of the last run:
    - `spotify_matches.txt`: Lists folders with matches on Spotify
    - `no_matches.txt`: Lists folders with no matches on Spotify
+
+It makes one request at a time, because Spotify limits them, so a few hundred songs can take several minutes.
 
 If Spotify has all the albums of an artist, or none of them, the artist folder is listed. If it only has some, each album folder is listed in its file.
 
@@ -112,7 +127,7 @@ Spotify does not always give the same results for the same search, so a few fold
 
 ### 2. Delete Matched Folders (Optional)
 
-If you want to delete the folders that have matches on Spotify:
+If you want to delete the folders that have matches on Spotify, run this in the same folder where you ran the check:
 
 ```bash
 spotify-library-checker-delete
@@ -124,13 +139,23 @@ This script will:
 - Ask for confirmation before moving each folder to the trash
 - Show the match quality (similarity percentage) for each one
 
+```
+Move "OK Computer" to the trash (Spotify match: Radiohead - OK Computer, Similarity: 100.0%)? [y/N]
+```
+
+Answer `y` to move the folder, or press Enter to keep it.
+
 You can recover a folder until you empty the trash, which is also when you get its space back. If a folder cannot be moved, for example because its drive has no trash, it stays where it is and the command says why.
 
-It uses the trash of your system: macOS 15 or later, the local drives of Windows, or Linux with the `gio` command.
+It uses the trash of your system: macOS 15 or later, the local drives of Windows, or Linux with the `gio` command. It has only been tested on macOS so far, so on Windows and Linux try it first with a folder that you do not need.
+
+The app that you play your music with can still show the songs of those folders, because it keeps its own list.
 
 ## Output Format
 
 ### spotify_matches.txt
+
+Each line is a folder, with its columns separated by tabs:
 
 ```
 /path/to/folder    Spotify Name    Spotify URL    Similarity%
@@ -161,8 +186,8 @@ The name is the artist and the album, such as `Radiohead - Kid A`, followed by t
 
 Feel free to submit issues and pull requests.
 
-Run the tests with `npm test`. They use local stand-ins for Spotify and for the trash, and temporary folders, so they need no credentials and never touch your music library. To check the real Spotify API with your saved credentials, run `npm run test:live`.
+Run the tests with `npm test`, after `npm install`. They use local stand-ins for Spotify and for the trash, and temporary folders, so they need no credentials and never touch your music library. To check the real Spotify API with your saved credentials, run `npm run test:live`.
 
 ## License
 
-ISC
+[ISC](LICENSE)
