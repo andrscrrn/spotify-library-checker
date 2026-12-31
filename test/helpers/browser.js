@@ -85,6 +85,19 @@ function connect({ stdio: [, , , input, output] }) {
   };
 }
 
+// Delete the profile of a browser that has just closed. Its other processes can still write
+// there for a moment, so each try deletes again everything that there is.
+async function deleteProfile(profile) {
+  for (let left = 100; ; left -= 1) {
+    try {
+      return fs.rmSync(profile, { recursive: true, force: true });
+    } catch (error) {
+      if (left === 0) throw error;
+      await timers.setTimeout(100);
+    }
+  }
+}
+
 // Open a page in a new browser, which closes with the test
 export async function openPage(t, url) {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), "spotify-library-browser-"));
@@ -97,7 +110,7 @@ export async function openPage(t, url) {
   t.after(async () => {
     child.kill();
     await closed;
-    fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5 });
+    await deleteProfile(profile);
   });
 
   const { send: sendTo, listen } = connect(child);
