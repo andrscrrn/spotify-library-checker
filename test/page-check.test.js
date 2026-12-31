@@ -2,7 +2,9 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
+import { once } from "events";
 import fs from "fs";
+import http from "http";
 import path from "path";
 import timers from "timers/promises";
 import {
@@ -57,6 +59,24 @@ function createAnswer() {
 
 const names = (artists) =>
   artists.map(({ name, albums }) => [name, ...albums.map(({ name }) => name)]);
+
+test("opens in the same place each time, or in another one if it is taken", async (t) => {
+  const { startPage } = createSandbox(t);
+  const server = http.createServer().listen(0, "127.0.0.1");
+  t.after(() => server.close());
+  await once(server, "listening");
+  const { port } = server.address();
+  const urls = [];
+  for (const end of [() => server.close(), (page) => page.stop(), (page) => page.stop()]) {
+    const page = await startPage({ port });
+    assert.equal((await page.request("/state")).status, 200);
+    urls.push(page.url);
+    await end(page);
+  }
+  const usual = `http://127.0.0.1:${port}`;
+  assert.notEqual(urls[0], usual);
+  assert.deepEqual(urls.slice(1), [usual, usual]);
+});
 
 test("connects to Spotify with the credentials that the user writes", async (t) => {
   const sandbox = createSandbox(t, { areListsInHome: true });

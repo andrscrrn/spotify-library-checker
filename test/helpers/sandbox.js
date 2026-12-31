@@ -70,7 +70,7 @@ export function createSandbox(t, { areListsInHome = false } = {}) {
   // Start a command without waiting for its end
   function start(command, options) {
     const { args = [], terminal, spotify, choice, from = PROJECT_DIR } = options;
-    const { timeout = 10_000, currentFolder = cwd } = options;
+    const { timeout = 10_000, currentFolder = cwd, port } = options;
     const preloads = [REDIRECT_FETCH, FAKE_SYSTEM];
     if (terminal) preloads.push(FAKE_TERMINAL);
 
@@ -91,6 +91,8 @@ export function createSandbox(t, { areListsInHome = false } = {}) {
           FAKE_TRASH: trash,
           // The folder that the user chooses in the window of the system
           ...(choice && { FAKE_CHOICE: choice }),
+          // The one that the page tries first
+          ...(port && { FAKE_PORT: port }),
         },
         timeout,
       }
