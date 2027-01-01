@@ -27,7 +27,12 @@ export function createSandbox(t, { areListsInHome = false } = {}) {
   const root = fs.mkdtempSync(
     path.join(fs.realpathSync(os.tmpdir()), "spotify-library-checker-")
   );
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  // A page that is still open could write there
+  const openPages = [];
+  t.after(async () => {
+    await Promise.all(openPages.map((stop) => stop()));
+    fs.rmSync(root, { recursive: true, force: true });
+  });
 
   const home = path.join(root, "home");
   const cwd = path.join(root, "cwd");
@@ -70,7 +75,7 @@ export function createSandbox(t, { areListsInHome = false } = {}) {
   // Start a command without waiting for its end
   function start(command, options) {
     const { args = [], terminal, spotify, choice, from = PROJECT_DIR } = options;
-    const { timeout = 10_000, currentFolder = cwd, port } = options;
+    const { currentFolder = cwd, port } = options;
     const preloads = [REDIRECT_FETCH, FAKE_SYSTEM];
     if (terminal) preloads.push(FAKE_TERMINAL);
 
@@ -94,7 +99,8 @@ export function createSandbox(t, { areListsInHome = false } = {}) {
           // The one that the page tries first
           ...(port && { FAKE_PORT: port }),
         },
-        timeout,
+        // Only for one that hangs, because some computers are much slower than others
+        timeout: 60_000,
       }
     );
   }
@@ -159,14 +165,14 @@ export function createSandbox(t, { areListsInHome = false } = {}) {
     // Start the page, which ends with the test or with `stop`. Use `request` to ask for
     // what the page uses, and `output` to get what it has printed until then.
     async startPage(options = {}) {
-      const child = start("index.js", { timeout: 60_000, ...options });
+      const child = start("index.js", options);
       if (options.input) child.stdin.end(options.input);
       const closed = once(child, "close");
       const stop = () => {
         child.kill();
         return closed;
       };
-      t.after(stop);
+      openPages.push(stop);
 
       let output = "";
       const url = await new Promise((resolve, reject) => {
@@ -210,9 +216,11 @@ export function createSandbox(t, { areListsInHome = false } = {}) {
     // be a function that returns it, to do something while the question waits.
     // Use `input` instead of `answers` to send everything at once, `terminal` to
     // get what a person would see while typing, and `stopAt` or `typeAt` to send Ctrl+C
-    // or an answer that nobody asked for when it prints something.
+    // or an answer that nobody asked for when it prints something. The second one can have a
+    // function to call when the command has the answer.
     run(command, options = {}) {
-      const { answers = [], input, stopAt, typeAt: [typeAt, typed] = [] } = options;
+      const { answers = [], input, stopAt } = options;
+      const { typeAt: [typeAt, typed, whenTyped] = [] } = options;
       const child = start(command, options);
       if (input) child.stdin.end(input);
 
@@ -231,7 +239,7 @@ export function createSandbox(t, { areListsInHome = false } = {}) {
           }
           if (!isTyped && typeAt?.test(output)) {
             isTyped = true;
-            child.stdin.write(typed);
+            child.stdin.write(typed, whenTyped);
           }
           const unanswered = output.slice(answered);
           if (!PROMPT.test(stripVTControlCharacters(unanswered))) return;

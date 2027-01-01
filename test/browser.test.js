@@ -234,23 +234,21 @@ test("disconnects from Spotify if the user confirms it", options, async (t) => {
   const { configFile, errors, ...page } = await openReview(t, files, {
     hash: "#/connect",
   });
-  const { click, press, write, waitFor, waitForText, getTexts, evaluate } = page;
+  const { click, press, write, waitForEvent, waitForText, getTexts, evaluate } = page;
   const sessionFile = path.join(configFile, "..", "session.json");
   const ask = async () => {
     await click("#disconnect");
     await waitForText("#disconnection h2", "Disconnect from Spotify?");
   };
-  const waitForEnd = () =>
-    waitFor(() => !document.querySelector("#disconnection").open);
+  const close = (task) => waitForEvent("#disconnection", "close", task);
+  const cancel = () => click("#disconnection button", "Cancel");
 
   await ask();
   assert.equal(await evaluate(() => document.activeElement.innerText), "Cancel");
   assert.doesNotMatch((await getTexts("#disconnection p")).join(), /stops too/);
-  await press("Enter");
-  await waitForEnd();
+  await close(() => press("Enter"));
   await ask();
-  await click("#disconnection button", "Cancel");
-  await waitForEnd();
+  await close(cancel);
 
   // It could not do it, and then the user changes their mind
   fs.mkdirSync(sessionFile);
@@ -259,11 +257,9 @@ test("disconnects from Spotify if the user confirms it", options, async (t) => {
   await waitForText("#disconnect-error", "You are still connected. ");
   fs.rmdirSync(sessionFile);
   await ask();
-  await click("#disconnection button", "Cancel");
-  await waitForEnd();
+  await close(cancel);
   await ask();
-  await press("Escape");
-  await waitForEnd();
+  await close(() => press("Escape"));
   await ask();
   assert.equal(fs.existsSync(configFile), true);
 
@@ -309,6 +305,9 @@ test("sees that the user disconnected in another tab", options, async (t) => {
   await request("/credentials", { method: "PUT", body: credentials });
   await reload();
   await click("#connected a", "Choose your music");
+  await waitForText("#last-review", "Listen and decide");
+  // The first step can still be asking if it is connected
+  await reload();
   await waitForText("#last-review", "Listen and decide");
   await request("/credentials", { method: "DELETE" });
   await click("#last-review");
@@ -403,15 +402,18 @@ test("starts another check right after the last one", options, async (t) => {
 
 test("goes on from the same moment in the other player", options, async (t) => {
   const songs = ["1 Hysteria", "2 Endlessly"];
-  const { click, waitFor, waitForText, getTexts, evaluate, errors } = await openReview(
+  const { errors, ...page } = await openReview(
     t,
     songs.map((name) => ({
       name: `Muse/Absolution/${name}.wav`,
       content: createSilence(),
     }))
   );
+  const { click, waitFor, waitForEvent, waitForText, getTexts, evaluate } = page;
   const uri = (title) => `spotify:track:${encodeURIComponent(`Muse - ${title}`)}`;
   const getCalls = () => evaluate(() => window.spotify.calls.splice(0));
+  const getCallsToPlay = async () =>
+    (await getCalls()).filter(([name]) => name !== "pause");
   const waitForPlaying = (...versions) =>
     waitFor(
       (versions) => {
@@ -424,6 +426,13 @@ test("goes on from the same moment in the other player", options, async (t) => {
       versions
     );
 
+  const moveFile = async (seconds) => {
+    await waitFor(() => document.querySelector("audio").currentTime > 0);
+    await evaluate((seconds) => {
+      document.querySelector("audio").currentTime = seconds;
+    }, seconds);
+  };
+
   // The song goes on while the test works
   const assertIsAround = (seconds, expected) =>
     assert.ok(seconds >= expected && seconds < expected + 10, String(seconds));
@@ -431,11 +440,8 @@ test("goes on from the same moment in the other player", options, async (t) => {
   // From the file to Spotify
   await click(".version.local", "Hysteria");
   await waitForPlaying("local 1 Hysteria.wav");
-  await waitFor(() => document.querySelector("audio").currentTime > 0);
-  await evaluate(() => {
-    document.querySelector("audio").currentTime = 90;
-  });
-  await click(".version.spotify", "Hysteria");
+  await moveFile(90);
+  await waitForEvent("audio", "pause", () => click(".version.spotify", "Hysteria"));
   await waitForPlaying("spotify Hysteria");
   assert.equal(await evaluate(() => document.querySelector("audio").paused), true);
   await waitFor(() => window.spotify.state.position >= 90_000);
@@ -447,7 +453,6 @@ test("goes on from the same moment in the other player", options, async (t) => {
 
   // And back
   await evaluate(() => window.spotify.tell({ position: 120_000 }));
-  await waitFor(() => window.spotify.state.position === 120_000);
   await click(".version.local", "Hysteria");
   await waitForPlaying("local 1 Hysteria.wav");
   const { currentTime, paused } = await evaluate(() => {
@@ -458,13 +463,23 @@ test("goes on from the same moment in the other player", options, async (t) => {
   assertIsAround(currentTime, 120);
   assert.deepEqual(await getCalls(), [["pause"]]);
 
+  // Now Spotify has the song, so it goes to that moment before it sounds
+  await moveFile(60);
+  await waitForEvent("audio", "pause", () => click(".version.spotify", "Hysteria"));
+  await waitForPlaying("spotify Hysteria");
+  const [[first, second], ...others] = await getCallsToPlay();
+  assert.equal(first, "seek");
+  assertIsAround(second, 60);
+  assert.deepEqual(others, [["resume"]]);
+  // The page has to know that it started
+  await evaluate(() => window.spotify.tell({}));
+  await click(".version.local", "Hysteria");
+  await waitForPlaying("local 1 Hysteria.wav");
+
   // Another song starts at the beginning
   await click(".version.spotify", "Endlessly");
   await waitForPlaying("spotify Endlessly");
-  assert.deepEqual((await getCalls()).filter(([name]) => name !== "pause"), [
-    ["load", uri("Endlessly")],
-    ["resume"],
-  ]);
+  assert.deepEqual(await getCallsToPlay(), [["load", uri("Endlessly")], ["resume"]]);
 
   // The user can use the controls of the player of Spotify too
   await evaluate(() => window.spotify.tell({ isPaused: true }));
@@ -505,16 +520,37 @@ test("says it if the browser does not let Spotify start", options, async (t) => 
           .join() === versions.join(),
       versions
     );
-  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-  const note = "This browser did not let it start. Press play again.";
+  // The page gives Spotify some time, that only ends when the test says it
+  await evaluate(() => {
+    const { setTimeout, clearTimeout } = window;
+    const waiting = new Set();
+    window.setTimeout = (task, ms, ...details) => {
+      if (ms < 1000) return setTimeout(task, ms, ...details);
+      const timer = { task };
+      waiting.add(timer);
+      return timer;
+    };
+    window.clearTimeout = (timer) => waiting.delete(timer) || clearTimeout(timer);
+    window.isWaiting = () => waiting.size > 0;
+    window.endTime = () => {
+      const timers = [...waiting];
+      waiting.clear();
+      for (const { task } of timers) task();
+    };
+  });
+  const waitForSpotify = () => waitFor(() => window.isWaiting());
+  const endTime = () => evaluate(() => window.endTime());
 
   await evaluate(() => {
     window.isSpotifyBlocked = true;
   });
   await click(".version.spotify");
-  await waitForPlaying("spotify");
-  await waitForText("#spotify-note", note);
-  await waitForPlaying();
+  await waitForSpotify();
+  assert.deepEqual(await getPlaying(), ["spotify"]);
+  await endTime();
+  const note = "This browser did not let it start. Press play again.";
+  assert.deepEqual(await getTexts("#spotify-note"), [note]);
+  assert.deepEqual(await getPlaying(), []);
 
   await evaluate(() => {
     window.isSpotifyBlocked = false;
@@ -530,16 +566,20 @@ test("says it if the browser does not let Spotify start", options, async (t) => 
   await click(".version.spotify");
   await waitForPlaying();
   await click(".version.spotify");
-  await evaluate(() => window.spotify.tell({ isPaused: true }));
+  await waitForSpotify();
+  // Spotify can say more than once that it has not started, also when it is late
+  const repeat = () => evaluate(() => window.spotify.tell({ isPaused: true }));
+  await repeat();
   await click(".version.local");
-  await wait(1700);
+  await waitForPlaying("local");
+  await repeat();
+  await endTime();
   assert.deepEqual(await getPlaying(), ["local"]);
   // Or if it only takes a while
   await click(".version.spotify");
-  await wait(700);
-  assert.deepEqual(await getPlaying(), ["spotify"]);
+  await waitForSpotify();
   await evaluate(() => window.spotify.tell({ isPaused: false }));
-  await wait(1700);
+  await endTime();
   assert.deepEqual(await getPlaying(), ["spotify"]);
   assert.deepEqual(await getTexts("#spotify-note"), [""]);
   assert.deepEqual(errors, []);
@@ -869,6 +909,10 @@ test("finds an artist, an album or a song", options, async (t) => {
     "Muse/Absolution/Hysteria.mp3",
   ]);
   await waitForText("#artists li", "Muse");
+  const open = async (artist) => {
+    await click("#artists a", artist);
+    await waitForText("#review h2", artist);
+  };
   const search = async (text) => {
     await evaluate(() => {
       document.querySelector("#search").value = "";
@@ -880,7 +924,7 @@ test("finds an artist, an album or a song", options, async (t) => {
     return items.map((item) => item.split(" ")[0]);
   };
   // The open one is always there
-  await click("#artists a", "Muse");
+  await open("Muse");
   assert.deepEqual(await search("bjork"), ["Björk", "Muse"]);
   assert.deepEqual(await search("HOMO"), ["Björk", "Muse"]);
   assert.deepEqual(await search("joga"), ["Björk", "Muse"]);
@@ -888,10 +932,10 @@ test("finds an artist, an album or a song", options, async (t) => {
   assert.deepEqual(await search("nobody"), ["Muse"]);
   await search(" ");
 
-  await click("#artists a", "Adele");
+  await open("Adele");
   await click(".decision .keep");
   await waitForText("#progress", "1 to keep");
-  await click("#artists a", "Muse");
+  await open("Muse");
   const filter = async (name) => {
     await click("#filter label", name);
     return getTexts("#artists li");
@@ -954,31 +998,36 @@ test(
 );
 
 test("opens each place by its address", options, async (t) => {
-  const { evaluate, waitForText, click, server, errors } = await openReview(
-    t,
-    ["Adele/19/a.mp3", "Björk/Post/b.mp3", "connect/Album/c.mp3", "100% A&B/Hi/d.mp3"],
-    { hash: "#Bj%C3%B6rk" }
-  );
+  const { evaluate, waitFor, waitForText, click, reload, server, errors } =
+    await openReview(
+      t,
+      ["Adele/19/a.mp3", "Björk/Post/b.mp3", "connect/Album/c.mp3", "100% A&B/Hi/d.mp3"],
+      { hash: "#Bj%C3%B6rk" }
+    );
   await waitForText("#review h2", "Björk");
   await click("#artists a", "100% A&B");
   await waitForText("#review h2", "100% A&B");
-  for (const [hash, selector, text] of [
+  for (const [hash, selector, text, address = hash] of [
     ["#connect", "#review h2", "connect"],
     ["#/connect", "#connect h2", "Connect to Spotify"],
     ["#/check", "#check h2", "Check your music"],
     ["#/trash", "#trash h2", "What goes to the trash"],
     // The last artist that was open
-    ["#/review", "#review h2", "connect"],
-    ["#Nobody", "#review h2", "connect"],
-    ["#/nowhere", "#review h2", "connect"],
+    ["#/review", "#review h2", "connect", "#connect"],
+    ["#Nobody", "#review h2", "connect", "#connect"],
+    ["#/nowhere", "#review h2", "connect", "#connect"],
   ]) {
     await evaluate((hash) => {
       location.hash = hash;
     }, hash);
     await waitForText(selector, text);
+    await waitFor((address) => location.hash === address, address);
   }
 
-  // When the program ends, the page says it
+  // When the program ends, the page says it. The other steps can still be asking for
+  // something, but not after it loads again.
+  await reload();
+  await waitForText("button.version.local", "c.mp3");
   await server.stop();
   await click(".decision .keep");
   await waitForText(".decision .error", "Not saved. The program stopped.");

@@ -5,9 +5,15 @@ function createPlayer() {
   const calls = [];
   const listeners = {};
   const state = { isPaused: true, position: 0, duration: 200_000 };
+  // It ends when the page knows it
   const tell = (changes) => {
-    const data = Object.assign(state, changes);
-    setTimeout(listeners.playback_update, 0, { data: { ...data } });
+    const data = { ...Object.assign(state, changes) };
+    return new Promise((resolve) => {
+      setTimeout(() => {
+        listeners.playback_update({ data });
+        resolve();
+      }, 0);
+    });
   };
   const player = {
     addListener(name, listener) {

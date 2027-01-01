@@ -162,15 +162,6 @@ export async function openPage(t, url) {
   ]);
   await send("Page.navigate", { url });
 
-  // Open the same page again
-  async function reload() {
-    const loaded = new Promise((resolve) => {
-      listen((method) => method === "Page.loadEventFired" && resolve());
-    });
-    await send("Page.reload");
-    await loaded;
-  }
-
   // Run something in the page, with these arguments, and get its result
   async function evaluate(task, ...args) {
     const { result, exceptionDetails } = await send("Runtime.evaluate", {
@@ -197,6 +188,33 @@ export async function openPage(t, url) {
       }
       await timers.setTimeout(20);
     }
+  }
+
+  // Do something, and wait until the page knows that an element did this because of it. The
+  // browser says it a bit later.
+  async function waitForEvent(selector, type, task) {
+    await evaluate(
+      (selector, type) => {
+        window.isOver = false;
+        const end = () => {
+          window.isOver = true;
+        };
+        document.querySelector(selector).addEventListener(type, end, { once: true });
+      },
+      selector,
+      type
+    );
+    await task();
+    await waitFor(() => window.isOver);
+  }
+
+  // Open the same page again
+  async function reload() {
+    await evaluate(() => {
+      window.isOld = true;
+    });
+    await send("Page.reload");
+    await waitFor(() => !window.isOld && document.readyState === "complete");
   }
 
   // Get where the center of an element is, once the user can see it and nothing covers it
@@ -232,6 +250,7 @@ export async function openPage(t, url) {
     errors,
     evaluate,
     waitFor,
+    waitForEvent,
     clickAt,
     click: async (selector, text) => clickAt(await locate(selector, text)),
 

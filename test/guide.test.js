@@ -297,16 +297,13 @@ test("opens the page to listen to the songs", async (t) => {
 });
 
 test("forgets what the user types during the check", async (t) => {
-  // Enough time to receive it
-  const slowly = {
-    then: (resolve) => setTimeout(resolve, 300, foundAlbums("Adele - 19")),
-  };
-  const { run, music, trash } = await setUp(t, ["Adele/19"], { "19 Adele": [slowly] });
+  const { promise: search, resolve: answer } = Promise.withResolvers();
+  const { run, music, trash } = await setUp(t, ["Adele/19"], { "19 Adele": [search] });
   const { code, output } = await run({
     folder: [music],
     terminal: true,
     // It would move the folder
-    typeAt: [/Checking artist/, "1\ny\ny"],
+    typeAt: [/Checking artist/, "1\ny\ny", () => answer(foundAlbums("Adele - 19"))],
     answers: ["", "4"],
   });
   assert.doesNotMatch(output, /Move "/);
@@ -316,17 +313,15 @@ test("forgets what the user types during the check", async (t) => {
 });
 
 test("ends after the check if the user closes the input", async (t) => {
-  const slowly = {
-    then: (resolve) => setTimeout(resolve, 300, foundAlbums("Adele - 19")),
-  };
+  const { promise: search, resolve: answer } = Promise.withResolvers();
   const { run, music, readReport, matchLine } = await setUp(t, ["Adele/19"], {
-    "19 Adele": [slowly],
+    "19 Adele": [search],
   });
   const { code, output } = await run({
     folder: [music],
     terminal: true,
     // Ctrl+D
-    typeAt: [/Checking artist/, "\x04"],
+    typeAt: [/Checking artist/, "\x04", () => answer(foundAlbums("Adele - 19"))],
     answers: ["", "4"],
   });
   assert.match(output, /Processing complete!/);
